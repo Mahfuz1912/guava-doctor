@@ -96,6 +96,19 @@ data class BenchmarkInputChoice(
     val isCustomUri: Boolean = false
 )
 
+data class BenchmarkExportArtifacts(
+    val rawCsvFile: File,
+    val summaryMarkdownFile: File,
+    val deviceInfoJsonFile: File
+)
+
+data class CsvVerificationResult(
+    val isValid: Boolean,
+    val verifiedRowCount: Int,
+    val expectedRowCount: Int,
+    val errorDetail: String? = null
+)
+
 data class BenchmarkSessionResult(
     val sessionId: String,
     val startedAtIsoUtc: String,
@@ -111,7 +124,9 @@ data class BenchmarkSessionResult(
     val coldInit: ColdInitMetrics,
     val samples: List<BenchmarkRunSample>,
     val stageSummaries: List<StageLatencySummary>,
-    val exportedFiles: BenchmarkExportArtifacts
+    val exportedFiles: BenchmarkExportArtifacts,
+    val csvVerifiedRows: Int = samples.size,
+    val isRestoredFromDisk: Boolean = false
 )
 
 data class EquivalenceSampleResult(
@@ -145,13 +160,65 @@ data class PredictionEquivalenceReport(
     val deviceInfo: DeviceRuntimeInfo,
     val samples: List<EquivalenceSampleResult>,
     val exportedEquivalenceFile: File,
-    val exportedDeviceInfoFile: File
+    val exportedDeviceInfoFile: File,
+    val isRestoredFromDisk: Boolean = false,
+    val diagnosticIncludeSpatialMap: Boolean = false
 )
 
-data class BenchmarkExportArtifacts(
-    val rawCsvFile: File,
-    val summaryMarkdownFile: File,
-    val deviceInfoJsonFile: File
+/**
+ * Lightweight, display-safe summary row for EquivalenceResultsCard that works identically
+ * for live runs and disk-restored equivalence reports without holding 1,280-D float arrays in UI state.
+ */
+data class EquivalenceDisplayRow(
+    val sourceName: String,
+    val dimensionsLabel: String,
+    val predictedClassName: String,
+    val decisionScoreFormatted: String,
+    val marginFormatted: String,
+    val featureCount: Int,
+    val pairwiseCount: Int,
+    val sha256Short: String = ""
+)
+
+data class SafeEquivalenceDisplayModel(
+    val generatedAtIsoUtc: String,
+    val sampleCount: Int,
+    val isRestoredFromDisk: Boolean,
+    val rows: List<EquivalenceDisplayRow>,
+    val diagnosticIncludeSpatialMap: Boolean = false
+)
+
+data class SafeStageRowDisplay(
+    val stageKey: String,
+    val stageLabel: String,
+    val meanFormatted: String,
+    val medianFormatted: String,
+    val stdDevFormatted: String,
+    val minFormatted: String,
+    val maxFormatted: String,
+    val p90Formatted: String,
+    val p95Formatted: String,
+    val p99Formatted: String
+)
+
+data class SafeLatencyDisplayModel(
+    val sessionId: String,
+    val completedAtIsoUtc: String,
+    val measuredRuns: Int,
+    val verifiedCsvRows: Int,
+    val inputSummary: String,
+    val offlineSummary: String,
+    val predictionSummary: String,
+    val explainabilitySummary: String,
+    val coldInitSummary: String,
+    val isRestoredFromDisk: Boolean,
+    val rows: List<SafeStageRowDisplay>
+)
+
+data class BenchmarkDiagnosticEvent(
+    val timestampUtc: String,
+    val level: String,
+    val message: String
 )
 
 data class BenchmarkProgress(

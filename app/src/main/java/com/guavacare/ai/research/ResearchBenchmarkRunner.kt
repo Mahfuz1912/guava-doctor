@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
 import com.guavacare.ai.ai.classifier.StandardScaler
@@ -22,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -29,7 +31,7 @@ import java.util.UUID
  *
  * Uses the exact bundled FP16 MobileNetV2 TFLite model, StandardScaler JSON, Linear SVM JSON,
  * ImagePreprocessor, ImageQualityValidator, and HybridExplainabilityEngine without modifying
- * any trained weights, preprocessing math, or normal app inference behavior.
+ * any trained weights, preprocessing math, timing boundaries, or normal app inference behavior.
  */
 class ResearchBenchmarkRunner(
     private val context: Context,
@@ -63,18 +65,26 @@ class ResearchBenchmarkRunner(
      *  - Runs `measuredRuns` (default 100) measured iterations on a fixed input bitmap
      *  - Computes mean, median, stdDev, min, max, P90, P95, P99 for all 9 stages
      *  - Exports android_benchmark_raw.csv, android_benchmark_summary.md, android_device_information.json
+     *  - Verifies that android_benchmark_raw.csv contains all `measuredRuns` valid rows before succeeding
      */
     suspend fun runLatencyBenchmark(
         inputChoice: BenchmarkInputChoice,
         customImageUri: Uri? = null,
         warmupRuns: Int = DEFAULT_WARMUP_RUNS,
         measuredRuns: Int = DEFAULT_MEASURED_RUNS,
-        onProgress: (BenchmarkProgress) -> Unit = {}
+        onProgress: (BenchmarkProgress) -> Unit = {},
+        onDiagnostic: (String) -> Unit = {}
     ): BenchmarkSessionResult = withContext(Dispatchers.Default) {
         val startedAt = DeviceInfoCollector.currentIsoUtcTimestamp()
         val sessionId = "bench_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        val totalSteps = warmupRuns + measuredRuns + 2
+        val totalSteps = warmupRuns + measuredRuns + 3
 
+        fun logStep(msg: String) {
+            Log.i(TAG, "[$sessionId] $msg")
+            onDiagnostic(msg)
+        }
+
+        logStep("Starting latency benchmark (warmup=$warmupRuns, measured=$measuredRuns, threads=$BENCHMARK_THREAD_COUNT, batch=$BENCHMARK_BATCH_SIZE)")
         onProgress(BenchmarkProgress("Loading fixed input image...", 0, totalSteps))
         val loaded = if (customImageUri != null) {
             loadImageFromUri(customImageUri)
@@ -86,6 +96,10 @@ class ResearchBenchmarkRunner(
         }
 
         val fixedBitmap = loaded.bitmap
+        val inputWidth = fixedBitmap.width
+        val inputHeight = fixedBitmap.height
+        logStep("Loaded fixed input '${loaded.displayName}' (${inputWidth}x${inputHeight} px)")
+
         val extractor = TFLiteFeatureExtractor(
             context = context,
             modelAssetPath = ModelConstants.TFLITE_MODEL_ASSET_PATH,
@@ -118,6 +132,16 @@ class ResearchBenchmarkRunner(
                 svmLoadMs = nanosToMs(tSvmDone - tScalerDone),
                 totalColdInitMs = nanosToMs(tSvmDone - tInitStart)
             )
+            logStep(
+                String.format(
+                    Locale.US,
+                    "Cold init complete: total=%.2f ms (TFLite=%.2f, Scaler=%.2f, SVM=%.2f)",
+                    coldInit.totalColdInitMs,
+                    coldInit.tfliteInterpreterInitMs,
+                    coldInit.scalerLoadMs,
+                    coldInit.svmLoadMs
+                )
+            )
 
             // 10 warm-up runs (discarded from statistics)
             for (w in 1..warmupRuns) {
@@ -131,6 +155,7 @@ class ResearchBenchmarkRunner(
                     svm = svm
                 )
             }
+            logStep("Completed $warmupRuns warm-up runs (discarded)")
 
             // 100 measured runs
             val samples = ArrayList<BenchmarkRunSample>(measuredRuns)
@@ -145,8 +170,9 @@ class ResearchBenchmarkRunner(
                     svm = svm
                 )
             }
+            logStep("Completed ${samples.size}/$measuredRuns measured runs")
 
-            onProgress(BenchmarkProgress("Computing statistics & exporting files...", totalSteps, totalSteps))
+            onProgress(BenchmarkProgress("Computing statistics & exporting files...", totalSteps - 1, totalSteps))
             val deviceInfo = deviceInfoCollector.collect(
                 tensorMetadata = tensorMeta,
                 classifierStrategy = svm.strategy.name,
@@ -154,52 +180,9 @@ class ResearchBenchmarkRunner(
                 batchSize = BENCHMARK_BATCH_SIZE
             )
 
-            val summaries = listOf(
-                LatencyStatsCalculator.summarize(
-                    stageKey = "cold_initialization",
-                    stageLabel = "Cold initialization",
-                    valuesMs = listOf(coldInit.totalColdInitMs)
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "image_quality_assessment",
-                    stageLabel = "Image quality assessment",
-                    valuesMs = samples.map { it.qualityAssessmentMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "image_preprocessing",
-                    stageLabel = "Image preprocessing",
-                    valuesMs = samples.map { it.preprocessingMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "mobilenetv2_feature_extraction",
-                    stageLabel = "MobileNetV2 feature extraction",
-                    valuesMs = samples.map { it.featureExtractionMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "standard_scaler",
-                    stageLabel = "StandardScaler transformation",
-                    valuesMs = samples.map { it.standardScalerMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "linear_svm_classification",
-                    stageLabel = "Linear SVM classification",
-                    valuesMs = samples.map { it.linearSvmMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "svm_weighted_cam",
-                    stageLabel = "SVM-weighted CAM generation",
-                    valuesMs = samples.map { it.svmWeightedCamMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "model_only_inference",
-                    stageLabel = "Model-only inference",
-                    valuesMs = samples.map { it.modelOnlyInferenceMs }
-                ),
-                LatencyStatsCalculator.summarize(
-                    stageKey = "complete_assessment_processing",
-                    stageLabel = "Complete assessment processing",
-                    valuesMs = samples.map { it.completeAssessmentMs }
-                )
+            val summaries = ResearchBenchmarkExporter.buildStageSummaries(
+                coldInit = coldInit,
+                samples = samples
             )
 
             val completedAt = DeviceInfoCollector.currentIsoUtcTimestamp()
@@ -208,8 +191,8 @@ class ResearchBenchmarkRunner(
                 startedAtIsoUtc = startedAt,
                 completedAtIsoUtc = completedAt,
                 inputLabel = loaded.displayName,
-                inputWidth = fixedBitmap.width,
-                inputHeight = fixedBitmap.height,
+                inputWidth = inputWidth,
+                inputHeight = inputHeight,
                 inputSha256 = loaded.sha256,
                 warmupRuns = warmupRuns,
                 measuredRuns = measuredRuns,
@@ -220,13 +203,36 @@ class ResearchBenchmarkRunner(
                 stageSummaries = summaries
             )
 
+            onProgress(BenchmarkProgress("Verifying exported CSV ($measuredRuns rows)...", totalSteps, totalSteps))
+            val verification = exporter.verifyRawCsv(
+                rawCsvFile = exported.rawCsvFile,
+                expectedRuns = measuredRuns
+            )
+            if (!verification.isValid) {
+                val msg = verification.errorDetail
+                    ?: "Exported CSV verification failed (${verification.verifiedRowCount}/${verification.expectedRowCount} rows)."
+                Log.e(TAG, "[$sessionId] CSV verification failed: $msg")
+                throw IllegalStateException(msg)
+            }
+            require(exported.summaryMarkdownFile.exists() && exported.summaryMarkdownFile.length() > 0L) {
+                "Exported android_benchmark_summary.md is missing or empty."
+            }
+            require(exported.deviceInfoJsonFile.exists() && exported.deviceInfoJsonFile.length() > 0L) {
+                "Exported android_device_information.json is missing or empty."
+            }
+
+            logStep(
+                "Verified exports: ${verification.verifiedRowCount}/$measuredRuns CSV rows, " +
+                    "CSV=${exported.rawCsvFile.length()}B, MD=${exported.summaryMarkdownFile.length()}B, JSON=${exported.deviceInfoJsonFile.length()}B"
+            )
+
             BenchmarkSessionResult(
                 sessionId = sessionId,
                 startedAtIsoUtc = startedAt,
                 completedAtIsoUtc = completedAt,
                 inputLabel = loaded.displayName,
-                inputWidth = fixedBitmap.width,
-                inputHeight = fixedBitmap.height,
+                inputWidth = inputWidth,
+                inputHeight = inputHeight,
                 inputSha256 = loaded.sha256,
                 warmupRuns = warmupRuns,
                 measuredRuns = measuredRuns,
@@ -235,12 +241,20 @@ class ResearchBenchmarkRunner(
                 coldInit = coldInit,
                 samples = samples,
                 stageSummaries = summaries,
-                exportedFiles = exported
+                exportedFiles = exported,
+                csvVerifiedRows = verification.verifiedRowCount,
+                isRestoredFromDisk = false
             )
+        } catch (t: Throwable) {
+            Log.e(TAG, "[$sessionId] Latency benchmark aborted/failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            throw t
         } finally {
-            extractor.close()
-            if (!fixedBitmap.isRecycled) {
-                fixedBitmap.recycle()
+            runCatching { extractor.close() }
+                .onFailure { Log.w(TAG, "[$sessionId] Failed closing TFLite extractor cleanly", it) }
+            runCatching {
+                if (!fixedBitmap.isRecycled) {
+                    fixedBitmap.recycle()
+                }
             }
         }
     }
@@ -254,10 +268,31 @@ class ResearchBenchmarkRunner(
     suspend fun runPredictionEquivalence(
         includeBundledParityImages: Boolean = true,
         customImageUris: List<Uri> = emptyList(),
-        onProgress: (BenchmarkProgress) -> Unit = {}
+        diagnosticIncludeSpatialMap: Boolean = false,
+        onProgress: (BenchmarkProgress) -> Unit = {},
+        onDiagnostic: (String) -> Unit = {}
     ): PredictionEquivalenceReport = withContext(Dispatchers.Default) {
         val totalItems = (if (includeBundledParityImages) BUNDLED_PARITY_IMAGES.size else 0) + customImageUris.size
         require(totalItems > 0) { "Select at least one bundled parity image or gallery image." }
+        val totalSteps = totalItems + 2
+
+        fun logStage(stage: String, msg: String) {
+            Log.i(TAG, "[Equivalence][$stage] $msg")
+            onDiagnostic("[$stage] $msg")
+        }
+
+        fun failStage(stage: String, contextLabel: String, cause: Throwable): Nothing {
+            val detail = "Stage [$stage] failed on $contextLabel: ${cause.javaClass.simpleName}: ${cause.message}"
+            Log.e(TAG, "[Equivalence][$stage] $detail", cause)
+            onDiagnostic("ERROR [$stage] $contextLabel: ${cause.message ?: cause.javaClass.simpleName}")
+            throw IllegalStateException(detail, cause)
+        }
+
+        logStage(
+            "init",
+            "Starting prediction equivalence ($totalItems images, bundled=$includeBundledParityImages, " +
+                "gallery=${customImageUris.size}, diagnosticIncludeSpatialMap=$diagnosticIncludeSpatialMap)"
+        )
 
         val extractor = TFLiteFeatureExtractor(
             context = context,
@@ -266,17 +301,34 @@ class ResearchBenchmarkRunner(
             modelFileStorage = modelFileStorage
         )
         try {
-            onProgress(BenchmarkProgress("Initializing LiteRT + Scaler + SVM...", 0, totalItems + 1))
-            val tensorMeta = extractor.ensureInitialized()
-            val scaler = StandardScaler.fromJson(
-                meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-                scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
+            onProgress(BenchmarkProgress("Initializing LiteRT + Scaler + SVM...", 0, totalSteps))
+            val tensorMeta = try {
+                extractor.ensureInitialized()
+            } catch (t: Throwable) {
+                failStage("model_init", "LiteRT interpreter", t)
+            }
+            logStage(
+                "model_init",
+                "LiteRT ready: pooledIdx=${tensorMeta.pooledOutputIndex} ${tensorMeta.outputFeatureShape.contentToString()}, " +
+                    "spatialIdx=${tensorMeta.spatialOutputIndex} ${tensorMeta.spatialMapShape?.contentToString() ?: "NONE"}"
             )
-            val svm = LinearSVMClassifier.fromJson(
-                labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-                coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-                interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
-            )
+            val scaler = try {
+                StandardScaler.fromJson(
+                    meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
+                    scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
+                )
+            } catch (t: Throwable) {
+                failStage("model_init", "StandardScaler JSON", t)
+            }
+            val svm = try {
+                LinearSVMClassifier.fromJson(
+                    labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
+                    coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
+                    interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+                )
+            } catch (t: Throwable) {
+                failStage("model_init", "Linear SVM JSON", t)
+            }
 
             val results = mutableListOf<EquivalenceSampleResult>()
             var step = 0
@@ -285,21 +337,53 @@ class ResearchBenchmarkRunner(
                 for (choice in BUNDLED_PARITY_IMAGES) {
                     ensureActive()
                     step++
-                    onProgress(BenchmarkProgress("Evaluating ${choice.displayName} ($step/$totalItems)", step, totalItems + 1))
-                    val loaded = loadImageFromAsset(choice, requireNotNull(choice.assetPath))
-                    results += evaluateEquivalenceSample(loaded, extractor, scaler, svm)
+                    onProgress(BenchmarkProgress("Evaluating ${choice.displayName} ($step/$totalItems)", step, totalSteps))
+                    val loaded = try {
+                        loadImageFromAsset(choice, requireNotNull(choice.assetPath))
+                    } catch (t: Throwable) {
+                        failStage("image_loading", choice.displayName, t)
+                    }
+                    logStage(
+                        "image_loading",
+                        "Loaded bundled '${loaded.displayName}' (${loaded.bitmap.width}x${loaded.bitmap.height}, sha256=${loaded.sha256?.take(12)})"
+                    )
+                    results += evaluateEquivalenceSample(
+                        loaded = loaded,
+                        extractor = extractor,
+                        scaler = scaler,
+                        svm = svm,
+                        diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
+                        logStage = ::logStage,
+                        failStage = ::failStage
+                    )
                 }
             }
 
-            for (uri in customImageUris) {
+            for ((index, uri) in customImageUris.withIndex()) {
                 ensureActive()
                 step++
-                onProgress(BenchmarkProgress("Evaluating selected image ($step/$totalItems)", step, totalItems + 1))
-                val loaded = loadImageFromUri(uri)
-                results += evaluateEquivalenceSample(loaded, extractor, scaler, svm)
+                onProgress(BenchmarkProgress("Evaluating gallery image ${index + 1}/${customImageUris.size} ($step/$totalItems)", step, totalSteps))
+                val loaded = try {
+                    loadImageFromUri(uri)
+                } catch (t: Throwable) {
+                    failStage("image_loading", "gallery URI #${index + 1} ($uri)", t)
+                }
+                logStage(
+                    "image_loading",
+                    "Loaded gallery '${loaded.displayName}' (${loaded.bitmap.width}x${loaded.bitmap.height}, sha256=${loaded.sha256?.take(12)})"
+                )
+                results += evaluateEquivalenceSample(
+                    loaded = loaded,
+                    extractor = extractor,
+                    scaler = scaler,
+                    svm = svm,
+                    diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
+                    logStage = ::logStage,
+                    failStage = ::failStage
+                )
             }
 
-            onProgress(BenchmarkProgress("Exporting android_prediction_equivalence.json...", totalItems + 1, totalItems + 1))
+            onProgress(BenchmarkProgress("Exporting android_prediction_equivalence.json...", totalSteps - 1, totalSteps))
             val generatedAt = DeviceInfoCollector.currentIsoUtcTimestamp()
             val deviceInfo = deviceInfoCollector.collect(
                 tensorMetadata = tensorMeta,
@@ -307,21 +391,43 @@ class ResearchBenchmarkRunner(
                 threadCount = BENCHMARK_THREAD_COUNT,
                 batchSize = BENCHMARK_BATCH_SIZE
             )
-            val (equivFile, deviceFile) = exporter.exportPredictionEquivalence(
-                generatedAtIsoUtc = generatedAt,
-                deviceInfo = deviceInfo,
-                samples = results
-            )
+            val (equivFile, deviceFile) = try {
+                exporter.exportPredictionEquivalence(
+                    generatedAtIsoUtc = generatedAt,
+                    deviceInfo = deviceInfo,
+                    samples = results,
+                    diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap
+                )
+            } catch (t: Throwable) {
+                failStage("json_export", ResearchBenchmarkExporter.FILE_PREDICTION_EQUIVALENCE_JSON, t)
+            }
+
+            onProgress(BenchmarkProgress("Verifying equivalence JSON (${results.size} samples)...", totalSteps, totalSteps))
+            val verified = exporter.verifyEquivalenceJson(equivFile, expectedSampleCount = results.size)
+            if (!verified) {
+                val err = IllegalStateException(
+                    "Exported ${ResearchBenchmarkExporter.FILE_PREDICTION_EQUIVALENCE_JSON} failed integrity verification " +
+                        "(expected ${results.size} samples with 1280-D finite vectors, 10 pairwise SVM scores, and SHA-256 hashes)."
+                )
+                failStage("json_export", ResearchBenchmarkExporter.FILE_PREDICTION_EQUIVALENCE_JSON, err)
+            }
+            logStage("json_export", "Verified ${results.size} samples in ${equivFile.name} (${equivFile.length()}B)")
 
             PredictionEquivalenceReport(
                 generatedAtIsoUtc = generatedAt,
                 deviceInfo = deviceInfo,
                 samples = results,
                 exportedEquivalenceFile = equivFile,
-                exportedDeviceInfoFile = deviceFile
+                exportedDeviceInfoFile = deviceFile,
+                isRestoredFromDisk = false,
+                diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap
             )
+        } catch (t: Throwable) {
+            Log.e(TAG, "[Equivalence] Aborted/Failed: ${t.javaClass.simpleName}: ${t.message}", t)
+            throw t
         } finally {
-            extractor.close()
+            runCatching { extractor.close() }
+                .onFailure { Log.w(TAG, "[Equivalence] Failed closing TFLite extractor cleanly", it) }
         }
     }
 
@@ -395,28 +501,108 @@ class ResearchBenchmarkRunner(
         loaded: LoadedBenchmarkImage,
         extractor: TFLiteFeatureExtractor,
         scaler: StandardScaler,
-        svm: LinearSVMClassifier
+        svm: LinearSVMClassifier,
+        diagnosticIncludeSpatialMap: Boolean,
+        logStage: (String, String) -> Unit,
+        failStage: (String, String, Throwable) -> Nothing
     ): EquivalenceSampleResult {
         val bitmap = loaded.bitmap
+        val w = bitmap.width
+        val h = bitmap.height
+        val label = loaded.displayName
         try {
-            val quality = qualityValidator.validate(bitmap)
-            val inputBuffer = preprocessor.preprocessToByteBuffer(bitmap)
+            val sha = loaded.sha256
+            if (sha.isNullOrBlank() || sha.length != 64) {
+                failStage("image_loading", label, IllegalStateException("Missing or invalid SHA-256 hash for '$label'."))
+            }
+
+            val quality = try {
+                qualityValidator.validate(bitmap)
+            } catch (t: Throwable) {
+                failStage("image_quality", label, t)
+            }
+
+            val inputBuffer = try {
+                preprocessor.preprocessToByteBuffer(bitmap)
+            } catch (t: Throwable) {
+                failStage("preprocessing", label, t)
+            }
 
             val tStart = System.nanoTime()
-            val extraction = extractor.extractFeatures(inputBuffer, includeSpatialMap = false)
-            val scaled = scaler.transform(extraction.featureVector)
-            val pairwise = svm.computePairwiseScores(scaled)
-            val prediction = svm.predict(scaled)
+            val extraction = try {
+                // Uses dynamically detected pooledOutputIndex via runForMultipleInputsOutputs.
+                // When diagnosticIncludeSpatialMap=true, fetches both outputs and discards the spatial map.
+                extractor.extractFeatures(inputBuffer, includeSpatialMap = diagnosticIncludeSpatialMap)
+            } catch (t: Throwable) {
+                failStage("tensor_execution", label, t)
+            }
+            if (extraction.featureVector.size != ModelConstants.FEATURE_DIMENSION) {
+                failStage(
+                    "tensor_execution",
+                    label,
+                    IllegalStateException(
+                        "Expected ${ModelConstants.FEATURE_DIMENSION}-D feature vector, got ${extraction.featureVector.size}."
+                    )
+                )
+            }
+            if (!extraction.featureVector.all { it.isFinite() }) {
+                failStage("tensor_execution", label, IllegalStateException("Extracted feature vector contains non-finite values."))
+            }
+
+            val scaled = try {
+                scaler.transform(extraction.featureVector)
+            } catch (t: Throwable) {
+                failStage("feature_scaling", label, t)
+            }
+            if (scaled.size != ModelConstants.FEATURE_DIMENSION || !scaled.all { it.isFinite() }) {
+                failStage(
+                    "feature_scaling",
+                    label,
+                    IllegalStateException("Standardized feature vector must have ${ModelConstants.FEATURE_DIMENSION} finite values.")
+                )
+            }
+
+            val (pairwise, prediction) = try {
+                val p = svm.computePairwiseScores(scaled)
+                val pred = svm.predict(scaled)
+                p to pred
+            } catch (t: Throwable) {
+                failStage("svm_prediction", label, t)
+            }
+            if (pairwise.size != ResearchBenchmarkExporter.EXPECTED_PAIRWISE_COUNT || !pairwise.all { it.rawScore.isFinite() }) {
+                failStage(
+                    "svm_prediction",
+                    label,
+                    IllegalStateException(
+                        "Expected ${ResearchBenchmarkExporter.EXPECTED_PAIRWISE_COUNT} finite pairwise SVM scores, got ${pairwise.size}."
+                    )
+                )
+            }
+            if (!prediction.decisionScore.isFinite() ||
+                !prediction.marginToRunnerUp.isFinite() ||
+                !prediction.allScores.values.all { it.isFinite() }
+            ) {
+                failStage("svm_prediction", label, IllegalStateException("SVM decision scores contain non-finite values."))
+            }
             val tEnd = System.nanoTime()
+
+            logStage(
+                "svm_prediction",
+                "'$label' -> ${prediction.predictedClass.canonicalName} " +
+                    "(score=${String.format(Locale.US, "%.4f", prediction.decisionScore)}, " +
+                    "margin=${String.format(Locale.US, "%.4f", prediction.marginToRunnerUp)}, " +
+                    "feats=${extraction.featureVector.size}, pairs=${pairwise.size}, " +
+                    "spatialMode=$diagnosticIncludeSpatialMap)"
+            )
 
             return EquivalenceSampleResult(
                 imageId = loaded.id,
                 sourceName = loaded.displayName,
                 sourceType = loaded.sourceType,
                 expectedClass = loaded.expectedClass,
-                inputWidth = bitmap.width,
-                inputHeight = bitmap.height,
-                sha256 = loaded.sha256,
+                inputWidth = w,
+                inputHeight = h,
+                sha256 = sha,
                 predictedClass = prediction.predictedClass,
                 predictedIndex = prediction.predictedIndex,
                 decisionScore = prediction.decisionScore,
@@ -459,11 +645,17 @@ class ResearchBenchmarkRunner(
     private fun loadImageFromUri(uri: Uri): LoadedBenchmarkImage {
         val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalStateException("Unable to open selected image URI: $uri")
+        val sha256 = sha256Hex(rawBytes)
         val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
             ?: throw IllegalArgumentException("Unable to decode selected image: $uri")
 
-        val oriented = applyExifOrientation(decoded, rawBytes)
+        val oriented = try {
+            applyExifOrientation(decoded, rawBytes)
+        } catch (t: Throwable) {
+            if (!decoded.isRecycled) decoded.recycle()
+            throw t
+        }
         val fileName = resolveDisplayName(uri) ?: uri.lastPathSegment ?: "custom_image"
         val inferredClass = inferClassFromFilename(fileName)
         return LoadedBenchmarkImage(
@@ -472,7 +664,7 @@ class ResearchBenchmarkRunner(
             sourceType = "user_gallery_uri",
             expectedClass = inferredClass,
             bitmap = oriented,
-            sha256 = sha256Hex(rawBytes)
+            sha256 = sha256
         )
     }
 
@@ -536,6 +728,7 @@ class ResearchBenchmarkRunner(
     private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
 
     companion object {
+        const val TAG = ResearchBenchmarkExporter.TAG
         const val BENCHMARK_THREAD_COUNT = 4
         const val BENCHMARK_BATCH_SIZE = 1
         const val DEFAULT_WARMUP_RUNS = 10

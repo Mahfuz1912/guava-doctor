@@ -1,6 +1,5 @@
 package com.guavacare.ai.presentation.screens.research
 
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,89 +47,79 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.guavacare.ai.presentation.theme.JetBrainsMonoFamily
+import com.guavacare.ai.research.BenchmarkDiagnosticEvent
 import com.guavacare.ai.research.BenchmarkProgress
-import com.guavacare.ai.research.BenchmarkSessionResult
 import com.guavacare.ai.research.DeviceRuntimeInfo
-import com.guavacare.ai.research.PredictionEquivalenceReport
 import com.guavacare.ai.research.ResearchBenchmarkExporter
-import com.guavacare.ai.research.ResearchBenchmarkRunner
-import com.guavacare.ai.research.StageLatencySummary
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import com.guavacare.ai.research.SafeEquivalenceDisplayModel
+import com.guavacare.ai.research.SafeLatencyDisplayModel
+import com.guavacare.ai.research.SafeStageRowDisplay
 import java.io.File
 import java.util.Locale
+
+private val STAGE_COL_WIDTH = 180.dp
+private val STAT_COL_WIDTH = 64.dp
+private val COL_GAP = 10.dp
+private val TABLE_TOTAL_WIDTH: Dp = STAGE_COL_WIDTH + (STAT_COL_WIDTH * 8) + (COL_GAP * 8)
 
 @Composable
 fun ResearchBenchmarkScreen(
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    benchmarkViewModel: ResearchBenchmarkViewModel? = null
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val runner = remember(context) { ResearchBenchmarkRunner(context) }
-    val exporter = remember(context) { ResearchBenchmarkExporter(context) }
-    val parityChoices = remember(runner) { runner.bundledParityChoices() }
-
-    var deviceInfo by remember { mutableStateOf(runner.collectCurrentDeviceInfo()) }
-    var selectedChoice by remember { mutableStateOf(parityChoices.first()) }
-    var customBenchmarkUri by remember { mutableStateOf<Uri?>(null) }
-
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-    var progress by remember { mutableStateOf<BenchmarkProgress?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    var benchmarkResult by remember { mutableStateOf<BenchmarkSessionResult?>(null) }
-    var equivalenceReport by remember { mutableStateOf<PredictionEquivalenceReport?>(null) }
-    var existingExports by remember { mutableStateOf(exporter.listExistingExportFiles()) }
+    val resolvedViewModel: ResearchBenchmarkViewModel = benchmarkViewModel ?: viewModel(
+        factory = remember(context) { ResearchBenchmarkViewModel.factory(context) }
+    )
+    val uiState by resolvedViewModel.uiState.collectAsStateWithLifecycle()
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     val singleImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            customBenchmarkUri = uri
+            resolvedViewModel.selectCustomBenchmarkUri(uri)
         }
     }
 
     val multiEquivalencePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
     ) { uris ->
-        if (uris.isNotEmpty() && activeJob == null) {
-            errorMessage = null
-            activeJob = scope.launch {
-                try {
-                    val report = runner.runPredictionEquivalence(
-                        includeBundledParityImages = false,
-                        customImageUris = uris,
-                        onProgress = { progress = it }
-                    )
-                    equivalenceReport = report
-                    deviceInfo = report.deviceInfo
-                    existingExports = exporter.listExistingExportFiles()
-                } catch (t: Throwable) {
-                    errorMessage = t.message ?: "Prediction-equivalence run failed."
-                } finally {
-                    progress = null
-                    activeJob = null
-                }
-            }
+        if (uris.isNotEmpty()) {
+            resolvedViewModel.startPredictionEquivalence(
+                includeBundledParityImages = false,
+                customImageUris = uris
+            )
         }
     }
 
-    val isRunning = activeJob != null
+    // Immutable snapshots captured prior to LazyColumn DSL — zero `!!` assertions anywhere in draw/compose paths
+    val activeProgress: BenchmarkProgress? = if (uiState.isRunning) uiState.progress else null
+    val activeError: String? = uiState.errorMessage
+    val activeWarning: String? = uiState.renderingWarningMessage
+    val activeBanner: String? = uiState.completionBannerMessage
+    val latencyDisplay: SafeLatencyDisplayModel? = uiState.latencyDisplayModel
+    val equivalenceDisplay: SafeEquivalenceDisplayModel? = uiState.equivalenceDisplayModel
+    val isRunning = uiState.isRunning
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -144,7 +133,7 @@ fun ResearchBenchmarkScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
+            item(key = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -177,10 +166,7 @@ fun ResearchBenchmarkScreen(
                         }
                     }
                     IconButton(
-                        onClick = {
-                            deviceInfo = runner.collectCurrentDeviceInfo()
-                            existingExports = exporter.listExistingExportFiles()
-                        },
+                        onClick = { resolvedViewModel.refreshDeviceAndExports() },
                         enabled = !isRunning,
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -194,31 +180,32 @@ fun ResearchBenchmarkScreen(
                 }
             }
 
-            item {
-                DeviceTelemetryCard(deviceInfo = deviceInfo)
+            item(key = "telemetry") {
+                DeviceTelemetryCard(deviceInfo = uiState.deviceInfo)
             }
 
-            if (isRunning && progress != null) {
-                item {
-                    BenchmarkCard(title = "Execution in Progress") {
+            if (activeProgress != null) {
+                item(key = "progress") {
+                    val progressFraction = activeProgress.fraction.coerceIn(0f, 1f)
+                    val progressPhase = activeProgress.phase
+                    val percent = (progressFraction * 100f).toInt().coerceIn(0, 100)
+                    BenchmarkCard(title = "Execution in Progress ($percent%)") {
                         Text(
-                            text = progress!!.phase,
+                            text = progressPhase,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("benchmark_progress_phase_text")
                         )
                         LinearProgressIndicator(
-                            progress = { progress!!.fraction },
+                            progress = { progressFraction },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp)
+                                .testTag("benchmark_progress_bar")
                         )
                         OutlinedButton(
-                            onClick = {
-                                activeJob?.cancel()
-                                activeJob = null
-                                progress = null
-                            },
+                            onClick = { resolvedViewModel.cancelActiveRun() },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("cancel_benchmark_button")
@@ -229,12 +216,73 @@ fun ResearchBenchmarkScreen(
                 }
             }
 
-            if (errorMessage != null) {
-                item {
+            if (activeBanner != null) {
+                item(key = "completion_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("benchmark_completion_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = activeBanner,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeWarning != null) {
+                item(key = "rendering_warning") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("benchmark_rendering_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = activeWarning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeError != null) {
+                item(key = "error") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("benchmark_error_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
@@ -247,7 +295,7 @@ fun ResearchBenchmarkScreen(
                                 tint = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = errorMessage!!,
+                                text = activeError,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -257,7 +305,7 @@ fun ResearchBenchmarkScreen(
             }
 
             // Section 1: Latency Benchmark Protocol
-            item {
+            item(key = "latency_controls") {
                 BenchmarkCard(title = "1. Latency Benchmark (10 Warm-up + 100 Measured)") {
                     Text(
                         text = "Uses bundled FP16 MobileNetV2 + StandardScaler + Linear SVM on LiteRT CPU (4 threads, batch size 1) with System.nanoTime() monotonic timing on a fixed input image.",
@@ -276,14 +324,11 @@ fun ResearchBenchmarkScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        parityChoices.forEach { choice ->
-                            val isSelected = customBenchmarkUri == null && selectedChoice.id == choice.id
+                        uiState.parityChoices.forEach { choice ->
+                            val isSelected = uiState.customBenchmarkUri == null && uiState.selectedChoice.id == choice.id
                             FilterChip(
                                 selected = isSelected,
-                                onClick = {
-                                    customBenchmarkUri = null
-                                    selectedChoice = choice
-                                },
+                                onClick = { resolvedViewModel.selectBundledChoice(choice) },
                                 enabled = !isRunning,
                                 label = {
                                     Text(
@@ -313,29 +358,10 @@ fun ResearchBenchmarkScreen(
                         ) {
                             Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (customBenchmarkUri != null) "Custom Selected" else "Pick Image")
+                            Text(if (uiState.customBenchmarkUri != null) "Custom Selected" else "Pick Image")
                         }
                         Button(
-                            onClick = {
-                                errorMessage = null
-                                activeJob = scope.launch {
-                                    try {
-                                        val session = runner.runLatencyBenchmark(
-                                            inputChoice = selectedChoice,
-                                            customImageUri = customBenchmarkUri,
-                                            onProgress = { progress = it }
-                                        )
-                                        benchmarkResult = session
-                                        deviceInfo = session.deviceInfo
-                                        existingExports = exporter.listExistingExportFiles()
-                                    } catch (t: Throwable) {
-                                        errorMessage = t.message ?: "Latency benchmark failed."
-                                    } finally {
-                                        progress = null
-                                        activeJob = null
-                                    }
-                                }
-                            },
+                            onClick = { resolvedViewModel.startLatencyBenchmark() },
                             enabled = !isRunning,
                             modifier = Modifier
                                 .weight(1.3f)
@@ -350,14 +376,14 @@ fun ResearchBenchmarkScreen(
                 }
             }
 
-            benchmarkResult?.let { result ->
-                item {
-                    LatencySummaryResultsCard(result = result)
+            if (latencyDisplay != null) {
+                item(key = "latency_results") {
+                    LatencySummaryResultsCard(model = latencyDisplay)
                 }
             }
 
             // Section 2: Prediction Equivalence
-            item {
+            item(key = "equivalence_controls") {
                 BenchmarkCard(title = "2. Colab vs. Android Prediction Equivalence") {
                     Text(
                         text = "Exports 1,280-D MobileNetV2 raw features, 1,280-D StandardScaler features, all 10 pairwise OvO Linear SVM scores, aggregated scores, and predicted classes to android_prediction_equivalence.json.",
@@ -366,24 +392,10 @@ fun ResearchBenchmarkScreen(
                     )
                     Button(
                         onClick = {
-                            errorMessage = null
-                            activeJob = scope.launch {
-                                try {
-                                    val report = runner.runPredictionEquivalence(
-                                        includeBundledParityImages = true,
-                                        customImageUris = emptyList(),
-                                        onProgress = { progress = it }
-                                    )
-                                    equivalenceReport = report
-                                    deviceInfo = report.deviceInfo
-                                    existingExports = exporter.listExistingExportFiles()
-                                } catch (t: Throwable) {
-                                    errorMessage = t.message ?: "Bundled equivalence check failed."
-                                } finally {
-                                    progress = null
-                                    activeJob = null
-                                }
-                            }
+                            resolvedViewModel.startPredictionEquivalence(
+                                includeBundledParityImages = true,
+                                customImageUris = emptyList()
+                            )
                         },
                         enabled = !isRunning,
                         modifier = Modifier
@@ -411,34 +423,70 @@ fun ResearchBenchmarkScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Pick Colab Test Images from Gallery")
                     }
+                    FilterChip(
+                        selected = uiState.diagnosticIncludeSpatialMap,
+                        onClick = {
+                            resolvedViewModel.setDiagnosticIncludeSpatialMap(!uiState.diagnosticIncludeSpatialMap)
+                        },
+                        enabled = !isRunning,
+                        label = {
+                            Text(
+                                text = if (uiState.diagnosticIncludeSpatialMap) {
+                                    "Diagnostic ON: includeSpatialMap=true (discard spatial map)"
+                                } else {
+                                    "Diagnostic Mode: includeSpatialMap=true (OFF — using indexed pooled output)"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("equivalence_diagnostic_spatial_toggle")
+                    )
                 }
             }
 
-            equivalenceReport?.let { report ->
-                item {
-                    EquivalenceResultsCard(report = report)
+            if (equivalenceDisplay != null) {
+                item(key = "equivalence_results") {
+                    EquivalenceResultsCard(model = equivalenceDisplay)
                 }
             }
 
             // Section 3: Export & Share Files
-            item {
+            item(key = "exports_card") {
                 ExportsShareCard(
-                    exportDir = exporter.exportDir,
-                    existingFiles = existingExports,
+                    exportDir = resolvedViewModel.exporter.exportDir,
+                    existingFiles = uiState.existingExports,
                     onShareSingle = { file, mime ->
-                        runCatching { context.startActivity(exporter.createShareSingleFileIntent(file, mime)) }
-                            .onFailure { errorMessage = "Unable to open share sheet: ${it.message}" }
+                        runCatching {
+                            context.startActivity(resolvedViewModel.exporter.createShareSingleFileIntent(file, mime))
+                        }.onFailure {
+                            resolvedViewModel.reportShareError("Unable to open share sheet: ${it.message}")
+                        }
                     },
                     onShareAll = {
-                        exporter.createShareMultipleFilesIntent(existingExports)?.let { intent ->
+                        resolvedViewModel.exporter.createShareMultipleFilesIntent(uiState.existingExports)?.let { intent ->
                             runCatching { context.startActivity(intent) }
-                                .onFailure { errorMessage = "Unable to share exported files: ${it.message}" }
+                                .onFailure {
+                                    resolvedViewModel.reportShareError("Unable to share exported files: ${it.message}")
+                                }
                         }
                     }
                 )
             }
 
-            item { Spacer(modifier = Modifier.height(20.dp)) }
+            if (uiState.diagnostics.isNotEmpty()) {
+                item(key = "diagnostics_card") {
+                    DiagnosticsCard(
+                        events = uiState.diagnostics,
+                        expanded = showDiagnostics,
+                        onToggleExpanded = { showDiagnostics = !showDiagnostics }
+                    )
+                }
+            }
+
+            item(key = "bottom_spacer") { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
 }
@@ -503,40 +551,38 @@ private fun DeviceTelemetryCard(deviceInfo: DeviceRuntimeInfo) {
 }
 
 @Composable
-private fun LatencySummaryResultsCard(result: BenchmarkSessionResult) {
-    val firstPred = result.samples.firstOrNull()
-    val allSame = result.samples.map { it.predictedClass }.distinct().size == 1
-    BenchmarkCard(title = "Measured Latency Summary (${result.measuredRuns} Runs)") {
-        MonoMetricRow("Input", "${result.inputLabel} (${result.inputWidth}x${result.inputHeight})")
-        MonoMetricRow("Offline Verified", "${result.deviceInfo.networkDisabledDuringTest} (Airplane: ${result.deviceInfo.airplaneModeEnabled})")
-        if (firstPred != null) {
-            MonoMetricRow(
-                "Prediction",
-                "${firstPred.predictedClass.canonicalName} (${if (allSame) "100% consistent" else "VARIED"})"
-            )
-            MonoMetricRow("Explainability", firstPred.explainabilityMethod.name)
-        }
-        MonoMetricRow(
-            "Cold Init Breakdown",
-            String.format(
-                Locale.US,
-                "TFLite %.2f + Scaler %.2f + SVM %.2f ms",
-                result.coldInit.tfliteInterpreterInitMs,
-                result.coldInit.scalerLoadMs,
-                result.coldInit.svmLoadMs
-            )
-        )
+internal fun LatencySummaryResultsCard(
+    model: SafeLatencyDisplayModel,
+    modifier: Modifier = Modifier
+) {
+    val suffix = if (model.isRestoredFromDisk) " • Restored" else ""
+    BenchmarkCard(
+        title = "Measured Latency Summary (${model.verifiedCsvRows}/${model.measuredRuns} Runs$suffix)",
+        modifier = modifier.testTag("latency_summary_results_card")
+    ) {
+        MonoMetricRow("Input", model.inputSummary)
+        MonoMetricRow("Offline Verified", model.offlineSummary)
+        MonoMetricRow("Prediction", model.predictionSummary)
+        MonoMetricRow("Explainability", model.explainabilitySummary)
+        MonoMetricRow("Cold Init", model.coldInitSummary)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Bounded table width prevents HorizontalDivider from measuring against Constraints.Infinity
+            Column(
+                modifier = Modifier.width(TABLE_TOTAL_WIDTH),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 LatencyTableHeader()
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                result.stageSummaries.forEach { summary ->
-                    LatencyTableRow(summary)
+                HorizontalDivider(
+                    modifier = Modifier.width(TABLE_TOTAL_WIDTH),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                model.rows.forEach { row ->
+                    LatencyTableRow(row)
                 }
             }
         }
@@ -545,36 +591,44 @@ private fun LatencySummaryResultsCard(result: BenchmarkSessionResult) {
 
 @Composable
 private fun LatencyTableHeader() {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        TableCell("Stage", 180.dp, bold = true)
-        TableCell("Mean", 64.dp, bold = true)
-        TableCell("Med", 64.dp, bold = true)
-        TableCell("Std", 64.dp, bold = true)
-        TableCell("Min", 64.dp, bold = true)
-        TableCell("Max", 64.dp, bold = true)
-        TableCell("P90", 64.dp, bold = true)
-        TableCell("P95", 64.dp, bold = true)
-        TableCell("P99", 64.dp, bold = true)
+    Row(
+        modifier = Modifier.width(TABLE_TOTAL_WIDTH),
+        horizontalArrangement = Arrangement.spacedBy(COL_GAP)
+    ) {
+        TableCell("Stage", STAGE_COL_WIDTH, bold = true)
+        TableCell("Mean", STAT_COL_WIDTH, bold = true)
+        TableCell("Med", STAT_COL_WIDTH, bold = true)
+        TableCell("Std", STAT_COL_WIDTH, bold = true)
+        TableCell("Min", STAT_COL_WIDTH, bold = true)
+        TableCell("Max", STAT_COL_WIDTH, bold = true)
+        TableCell("P90", STAT_COL_WIDTH, bold = true)
+        TableCell("P95", STAT_COL_WIDTH, bold = true)
+        TableCell("P99", STAT_COL_WIDTH, bold = true)
     }
 }
 
 @Composable
-private fun LatencyTableRow(s: StageLatencySummary) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        TableCell(s.stageLabel, 180.dp)
-        TableCell(fmt2(s.meanMs), 64.dp)
-        TableCell(fmt2(s.medianMs), 64.dp)
-        TableCell(fmt2(s.stdDevMs), 64.dp)
-        TableCell(fmt2(s.minMs), 64.dp)
-        TableCell(fmt2(s.maxMs), 64.dp)
-        TableCell(fmt2(s.p90Ms), 64.dp)
-        TableCell(fmt2(s.p95Ms), 64.dp)
-        TableCell(fmt2(s.p99Ms), 64.dp)
+private fun LatencyTableRow(row: SafeStageRowDisplay) {
+    Row(
+        modifier = Modifier
+            .width(TABLE_TOTAL_WIDTH)
+            .testTag("latency_stage_row_${row.stageKey}"),
+        horizontalArrangement = Arrangement.spacedBy(COL_GAP)
+    ) {
+        TableCell(row.stageLabel, STAGE_COL_WIDTH)
+        TableCell(row.meanFormatted, STAT_COL_WIDTH)
+        TableCell(row.medianFormatted, STAT_COL_WIDTH)
+        TableCell(row.stdDevFormatted, STAT_COL_WIDTH)
+        TableCell(row.minFormatted, STAT_COL_WIDTH)
+        TableCell(row.maxFormatted, STAT_COL_WIDTH)
+        TableCell(row.p90Formatted, STAT_COL_WIDTH)
+        TableCell(row.p95Formatted, STAT_COL_WIDTH)
+        TableCell(row.p99Formatted, STAT_COL_WIDTH)
     }
 }
 
 @Composable
-private fun TableCell(text: String, width: androidx.compose.ui.unit.Dp, bold: Boolean = false) {
+private fun TableCell(text: String, width: Dp, bold: Boolean = false) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
@@ -587,27 +641,28 @@ private fun TableCell(text: String, width: androidx.compose.ui.unit.Dp, bold: Bo
 }
 
 @Composable
-private fun EquivalenceResultsCard(report: PredictionEquivalenceReport) {
-    BenchmarkCard(title = "Equivalence Results (${report.samples.size} Images Exported)") {
-        report.samples.forEachIndexed { idx, sample ->
+internal fun EquivalenceResultsCard(
+    model: SafeEquivalenceDisplayModel,
+    modifier: Modifier = Modifier
+) {
+    val restoredSuffix = if (model.isRestoredFromDisk) " • Restored" else ""
+    val modeSuffix = if (model.diagnosticIncludeSpatialMap) " • Diagnostic Spatial" else ""
+    BenchmarkCard(
+        title = "Equivalence Results (${model.sampleCount} Images Exported$restoredSuffix$modeSuffix)",
+        modifier = modifier.testTag("equivalence_results_card")
+    ) {
+        model.rows.forEachIndexed { idx, sample ->
             if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "${idx + 1}. ${sample.sourceName} (${sample.inputWidth}x${sample.inputHeight})",
+                    text = "${idx + 1}. ${sample.sourceName} (${sample.dimensionsLabel})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val shaSegment = if (sample.sha256Short.isNotBlank()) " | SHA-256: ${sample.sha256Short}…" else ""
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Pred: %s | Score: %.4f | Margin: %.4f | %d-D feats + %d pairwise OvO scores",
-                        sample.predictedClass.canonicalName,
-                        sample.decisionScore,
-                        sample.marginToRunnerUp,
-                        sample.featureVector.size,
-                        sample.pairwiseScores.size
-                    ),
+                    text = "Pred: ${sample.predictedClassName} | Score: ${sample.decisionScoreFormatted} | Margin: ${sample.marginFormatted} | ${sample.featureCount}-D feats + ${sample.pairwiseCount} pairwise OvO scores$shaSegment",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -631,7 +686,10 @@ private fun ExportsShareCard(
     )
     val existingByName = existingFiles.associateBy { it.name }
 
-    BenchmarkCard(title = "3. Exported Research Files") {
+    BenchmarkCard(
+        title = "3. Exported Research Files",
+        modifier = Modifier.testTag("exports_share_card")
+    ) {
         expectedFiles.forEach { (filename, mime, desc) ->
             val file = existingByName[filename]
             val ready = file != null && file.exists() && file.length() > 0L
@@ -704,12 +762,47 @@ private fun ExportsShareCard(
 }
 
 @Composable
+private fun DiagnosticsCard(
+    events: List<BenchmarkDiagnosticEvent>,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit
+) {
+    BenchmarkCard(
+        title = "Runtime Diagnostics (${events.size} events)",
+        modifier = Modifier.testTag("benchmark_diagnostics_card")
+    ) {
+        TextButton(
+            onClick = onToggleExpanded,
+            modifier = Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("toggle_diagnostics_button")
+        ) {
+            Text(if (expanded) "Hide Diagnostics Log" else "Show Diagnostics Log (Logcat tag: GuavaBenchmarkLab)")
+        }
+        if (expanded) {
+            events.reversed().forEach { event ->
+                Text(
+                    text = "[${event.timestampUtc.substringAfter('T')}] ${event.level}: ${event.message}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = if (event.level == "ERROR") {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun BenchmarkCard(
     title: String,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -746,12 +839,12 @@ private fun MonoMetricRow(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }
-
-private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
 
 private fun formatFileSize(bytes: Long): String {
     return when {

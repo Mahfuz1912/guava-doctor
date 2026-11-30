@@ -2,6 +2,7 @@ package com.guavacare.ai.ai.featureextractor
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import com.guavacare.ai.core.constants.ModelConstants
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
@@ -22,11 +23,55 @@ data class TFLiteTensorMetadata(
     val inputShape: IntArray,
     val outputFeatureShape: IntArray,
     val spatialMapShape: IntArray?,
-    val coldInitTimeMs: Long
+    val coldInitTimeMs: Long,
+    val pooledOutputIndex: Int = 0,
+    val spatialOutputIndex: Int = -1
+)
+
+internal data class TensorDescriptor(
+    val shape: IntArray,
+    val dataType: DataType
 )
 
 /**
- * Persistent TensorFlow Lite Interpreter wrapper for MobileNetV2 FP16 feature extraction.
+ * Thin internal wrapper around LiteRT/TFLite [Interpreter] so production inference invokes
+ * LiteRT directly while unit tests can exercise strict dual-output and single-output tensor
+ * contracts on the JVM without native `.so` libraries.
+ */
+internal interface InterpreterBackend : AutoCloseable {
+    val outputTensorCount: Int
+    fun getInputTensorDescriptor(index: Int): TensorDescriptor
+    fun getOutputTensorDescriptor(index: Int): TensorDescriptor
+    fun runForMultipleInputsOutputs(inputs: Array<Any>, outputs: MutableMap<Int, Any>)
+}
+
+private class LiteRtInterpreterBackend(
+    private val delegate: Interpreter
+) : InterpreterBackend {
+    override val outputTensorCount: Int
+        get() = delegate.outputTensorCount
+
+    override fun getInputTensorDescriptor(index: Int): TensorDescriptor {
+        val tensor = delegate.getInputTensor(index)
+        return TensorDescriptor(shape = tensor.shape(), dataType = tensor.dataType())
+    }
+
+    override fun getOutputTensorDescriptor(index: Int): TensorDescriptor {
+        val tensor = delegate.getOutputTensor(index)
+        return TensorDescriptor(shape = tensor.shape(), dataType = tensor.dataType())
+    }
+
+    override fun runForMultipleInputsOutputs(inputs: Array<Any>, outputs: MutableMap<Int, Any>) {
+        delegate.runForMultipleInputsOutputs(inputs, outputs)
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+}
+
+/**
+ * Persistent TensorFlow Lite / LiteRT Interpreter wrapper for MobileNetV2 FP16 feature extraction.
  * Keeps the interpreter warm in memory to avoid repeated initialization latency per scan.
  *
  * Loads `feature_extractor_fp16.tflite` from:
@@ -35,20 +80,37 @@ data class TFLiteTensorMetadata(
  *
  * Supports both:
  *  - Single-output TFLite: `[1, 224, 224, 3]` -> `[1, 1280]`
- *  - Dual-output TFLite (for exact SVM-weighted Feature-Map CAM):
- *      output 0: `[1, 1280]` pooled feature vector
- *      output 1: `[1, H, W, 1280]` final convolutional spatial activations
+ *  - Dual-output TFLite (for exact SVM-weighted Feature-Map CAM) in any output index order:
+ *      one output of shape `[1, 1280]` (pooled feature vector) and
+ *      one output of shape `[1, H, W, 1280]` (final convolutional spatial activations).
+ *
+ * Output tensor indices are always inspected dynamically at initialization time and passed
+ * explicitly to `runForMultipleInputsOutputs`, avoiding single-output index-0 assumptions.
  */
-class TFLiteFeatureExtractor(
-    private val context: Context,
+class TFLiteFeatureExtractor internal constructor(
+    private val context: Context?,
     private val modelAssetPath: String = ModelConstants.TFLITE_MODEL_ASSET_PATH,
     private val numThreads: Int = 4,
-    private val modelFileStorage: ModelFileStorage = ModelFileStorage(context)
+    private val modelFileStorage: ModelFileStorage? = context?.let { ModelFileStorage(it) },
+    private val backendFactory: (() -> InterpreterBackend)? = null
 ) : AutoCloseable {
+
+    constructor(
+        context: Context,
+        modelAssetPath: String = ModelConstants.TFLITE_MODEL_ASSET_PATH,
+        numThreads: Int = 4,
+        modelFileStorage: ModelFileStorage = ModelFileStorage(context)
+    ) : this(
+        context = context,
+        modelAssetPath = modelAssetPath,
+        numThreads = numThreads,
+        modelFileStorage = modelFileStorage,
+        backendFactory = null
+    )
 
     private val lock = Any()
     @Volatile
-    private var interpreter: Interpreter? = null
+    private var interpreter: InterpreterBackend? = null
     @Volatile
     private var tensorMetadata: TFLiteTensorMetadata? = null
 
@@ -60,24 +122,28 @@ class TFLiteFeatureExtractor(
         synchronized(lock) {
             tensorMetadata?.let { return it }
             val startMs = SystemClock.elapsedRealtime()
-            val mappedModel = loadModelBuffer()
-            val options = Interpreter.Options().apply {
-                setNumThreads(numThreads)
-            }
-            val tflite = try {
-                Interpreter(mappedModel, options)
-            } catch (t: Throwable) {
-                throw IllegalStateException(
-                    "Unable to initialize TFLite interpreter (${t.message}). " +
-                        "Ensure the model was exported with standard TFLITE_BUILTINS ops for TFLite 2.16+.",
-                    t
-                )
+            val tflite: InterpreterBackend = if (backendFactory != null) {
+                backendFactory.invoke()
+            } else {
+                val mappedModel = loadModelBuffer()
+                val options = Interpreter.Options().apply {
+                    setNumThreads(numThreads)
+                }
+                try {
+                    LiteRtInterpreterBackend(Interpreter(mappedModel, options))
+                } catch (t: Throwable) {
+                    throw IllegalStateException(
+                        "Unable to initialize TFLite interpreter (${t.message}). " +
+                            "Ensure the model was exported with standard TFLITE_BUILTINS ops for TFLite 2.16+.",
+                        t
+                    )
+                }
             }
 
             val inspected = try {
                 inspectInterpreterContract(tflite, startMs)
             } catch (t: Throwable) {
-                tflite.close()
+                runCatching { tflite.close() }
                 throw t
             }
 
@@ -85,6 +151,12 @@ class TFLiteFeatureExtractor(
             spatialOutputIndex = inspected.spatialIndex
             interpreter = tflite
             tensorMetadata = inspected.metadata
+            Log.i(
+                TAG,
+                "LiteRT contract ready: input=${inspected.metadata.inputShape.contentToString()}, " +
+                    "pooledIdx=$pooledOutputIndex ${inspected.metadata.outputFeatureShape.contentToString()}, " +
+                    "spatialIdx=$spatialOutputIndex ${inspected.metadata.spatialMapShape?.contentToString() ?: "NONE"}"
+            )
             return inspected.metadata
         }
     }
@@ -101,32 +173,56 @@ class TFLiteFeatureExtractor(
 
             val pooledOut = Array(1) { FloatArray(ModelConstants.FEATURE_DIMENSION) }
             val spatialShape = meta.spatialMapShape
+            val wantsSpatial = includeSpatialMap && spatialOutputIndex >= 0 && spatialShape != null
 
-            if (includeSpatialMap && spatialOutputIndex >= 0 && spatialShape != null) {
+            val spatialOut: Array<Array<Array<FloatArray>>>? = if (wantsSpatial) {
                 val h = spatialShape[1]
                 val w = spatialShape[2]
                 val c = spatialShape[3]
-                val spatialOut = Array(1) { Array(h) { Array(w) { FloatArray(c) } } }
-                val outputs = mutableMapOf<Int, Any>(
-                    pooledOutputIndex to pooledOut,
-                    spatialOutputIndex to spatialOut
-                )
-                tflite.runForMultipleInputsOutputs(arrayOf(inputBuffer), outputs)
-                val duration = SystemClock.elapsedRealtime() - startMs
-                return FeatureExtractionOutput(
-                    featureVector = pooledOut[0],
-                    spatialFeatureMap = spatialOut[0],
-                    inferenceTimeMs = duration
-                )
+                Array(1) { Array(h) { Array(w) { FloatArray(c) } } }
             } else {
-                tflite.run(inputBuffer, pooledOut)
-                val duration = SystemClock.elapsedRealtime() - startMs
-                return FeatureExtractionOutput(
-                    featureVector = pooledOut[0],
-                    spatialFeatureMap = null,
-                    inferenceTimeMs = duration
-                )
+                null
             }
+
+            // Always use the dynamically detected output tensor indices via runForMultipleInputsOutputs.
+            // Never call tflite.run(input, pooledOut), which hardcodes output index 0 and fails when
+            // dual-output models expose the [1, 7, 7, 1280] spatial feature map at index 0.
+            val outputs = mutableMapOf<Int, Any>(
+                pooledOutputIndex to pooledOut
+            )
+            if (spatialOut != null) {
+                outputs[spatialOutputIndex] = spatialOut
+            }
+
+            try {
+                tflite.runForMultipleInputsOutputs(arrayOf(inputBuffer), outputs)
+            } catch (t: Throwable) {
+                val msg = "LiteRT tensor execution failed (includeSpatialMap=$includeSpatialMap, " +
+                    "pooledOutputIndex=$pooledOutputIndex, spatialOutputIndex=$spatialOutputIndex, " +
+                    "requestedOutputKeys=${outputs.keys}): ${t.message}"
+                Log.e(TAG, msg, t)
+                throw IllegalStateException(msg, t)
+            }
+
+            val featureVector = pooledOut[0]
+            require(featureVector.size == ModelConstants.FEATURE_DIMENSION) {
+                "Extracted feature vector length mismatch: expected ${ModelConstants.FEATURE_DIMENSION}, got ${featureVector.size}."
+            }
+            for (idx in featureVector.indices) {
+                val value = featureVector[idx]
+                if (!value.isFinite()) {
+                    throw IllegalStateException(
+                        "Non-finite MobileNetV2 feature value ($value) at index $idx (pooledOutputIndex=$pooledOutputIndex)."
+                    )
+                }
+            }
+
+            val duration = SystemClock.elapsedRealtime() - startMs
+            return FeatureExtractionOutput(
+                featureVector = featureVector,
+                spatialFeatureMap = spatialOut?.get(0),
+                inferenceTimeMs = duration
+            )
         }
     }
 
@@ -141,11 +237,13 @@ class TFLiteFeatureExtractor(
     }
 
     private fun loadModelBuffer(): MappedByteBuffer {
-        if (modelFileStorage.hasImportedModel()) {
-            return mapFileReadOnly(modelFileStorage.importedModelFile())
+        val storage = requireNotNull(modelFileStorage) { "ModelFileStorage is unavailable." }
+        val appContext = requireNotNull(context) { "Android Context is unavailable." }
+        if (storage.hasImportedModel()) {
+            return mapFileReadOnly(storage.importedModelFile())
         }
         return try {
-            context.assets.openFd(modelAssetPath).use { afd ->
+            appContext.assets.openFd(modelAssetPath).use { afd ->
                 FileInputStream(afd.fileDescriptor).use { fis ->
                     fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
                 }
@@ -165,11 +263,13 @@ class TFLiteFeatureExtractor(
     )
 
     companion object {
+        private const val TAG = "GuavaBenchmarkLab"
+
         fun validateModelFile(file: File): TFLiteTensorMetadata {
             val startMs = SystemClock.elapsedRealtime()
             val mapped = mapFileReadOnly(file)
             val tflite = try {
-                Interpreter(mapped, Interpreter.Options().apply { setNumThreads(2) })
+                LiteRtInterpreterBackend(Interpreter(mapped, Interpreter.Options().apply { setNumThreads(2) }))
             } catch (t: Throwable) {
                 throw IllegalArgumentException(
                     "TFLite rejected this model (${t.message}). " +
@@ -191,12 +291,12 @@ class TFLiteFeatureExtractor(
         }
 
         private fun inspectInterpreterContract(
-            tflite: Interpreter,
+            tflite: InterpreterBackend,
             startMs: Long
         ): InspectedContract {
-            val inputTensor = tflite.getInputTensor(0)
-            val inputShape = inputTensor.shape()
-            val inputType = inputTensor.dataType()
+            val inputTensor = tflite.getInputTensorDescriptor(0)
+            val inputShape = inputTensor.shape
+            val inputType = inputTensor.dataType
 
             require(inputType == DataType.FLOAT32) {
                 "Unsupported TFLite input tensor type: $inputType. Expected FLOAT32 in range [-1, 1]."
@@ -221,9 +321,9 @@ class TFLiteFeatureExtractor(
             var spatialShape: IntArray? = null
 
             for (i in 0 until tflite.outputTensorCount) {
-                val tensor = tflite.getOutputTensor(i)
-                val shape = tensor.shape()
-                if (tensor.dataType() != DataType.FLOAT32) continue
+                val tensor = tflite.getOutputTensorDescriptor(i)
+                val shape = tensor.shape
+                if (tensor.dataType != DataType.FLOAT32) continue
                 when {
                     shape.size == 2 && shape[0] == 1 && shape[1] == ModelConstants.FEATURE_DIMENSION -> {
                         detectedPooledIdx = i
@@ -248,7 +348,9 @@ class TFLiteFeatureExtractor(
                     inputShape = inputShape,
                     outputFeatureShape = pooledShape,
                     spatialMapShape = spatialShape,
-                    coldInitTimeMs = elapsedMs
+                    coldInitTimeMs = elapsedMs,
+                    pooledOutputIndex = detectedPooledIdx,
+                    spatialOutputIndex = detectedSpatialIdx
                 )
             )
         }
