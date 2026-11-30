@@ -27,6 +27,13 @@ data class SvmPrediction(
     val isLowMarginUncertain: Boolean
 )
 
+data class PairwiseSvmScore(
+    val pairIndex: Int,
+    val classA: GuavaLeafClass,
+    val classB: GuavaLeafClass,
+    val rawScore: Float
+)
+
 /**
  * Exact Kotlin Linear SVM classifier supporting both scikit-learn:
  *  - One-vs-Rest (`LinearSVC`, K weight rows)
@@ -132,6 +139,44 @@ class LinearSVMClassifier(
             }
         }
         return combined
+    }
+
+    /**
+     * Read-only diagnostic helper returning raw signed hyperplane scores for each OvO pair
+     * (or each OvR hyperplane) without altering `predict()`. Used by the research
+     * prediction-equivalence utility for exact Colab-vs-Android numerical verification.
+     */
+    fun computePairwiseScores(scaledFeatures: FloatArray): List<PairwiseSvmScore> {
+        require(scaledFeatures.size == featureDimension) {
+            "Expected $featureDimension-D scaled feature vector, received ${scaledFeatures.size}-D."
+        }
+        val raw = FloatArray(coef.size) { row ->
+            dotProduct(coef[row], scaledFeatures) + intercept[row]
+        }
+        if (strategy == SvmMulticlassStrategy.OVR) {
+            return classes.mapIndexed { idx, leafClass ->
+                PairwiseSvmScore(
+                    pairIndex = idx,
+                    classA = leafClass,
+                    classB = leafClass,
+                    rawScore = raw[idx]
+                )
+            }
+        }
+        val pairs = mutableListOf<PairwiseSvmScore>()
+        var pairIdx = 0
+        for (i in classes.indices) {
+            for (j in i + 1 until classes.size) {
+                pairs += PairwiseSvmScore(
+                    pairIndex = pairIdx,
+                    classA = classes[i],
+                    classB = classes[j],
+                    rawScore = raw[pairIdx]
+                )
+                pairIdx++
+            }
+        }
+        return pairs
     }
 
     private fun dotProduct(a: FloatArray, b: FloatArray): Float {

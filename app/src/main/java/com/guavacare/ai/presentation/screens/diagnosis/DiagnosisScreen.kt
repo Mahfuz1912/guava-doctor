@@ -324,12 +324,32 @@ fun DiagnosisScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = strings.explainabilityTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = strings.explainabilityTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val isHeuristicFallback = pred.explainability.method ==
+                                com.guavacare.ai.ai.explainability.ExplanationMethodType.SAVED_HEURISTIC_CONTRAST_FALLBACK ||
+                                pred.explainability.method ==
+                                com.guavacare.ai.ai.explainability.ExplanationMethodType.DEV_MOCK_VISUAL_CONTRAST
+                            Text(
+                                text = if (language == AppLanguage.ENGLISH) {
+                                    pred.explainability.method.titleEn
+                                } else {
+                                    pred.explainability.method.titleBn
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isHeuristicFallback) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.testTag("xai_method_label")
+                            )
+                        }
 
                         Box(
                             modifier = Modifier

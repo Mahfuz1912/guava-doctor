@@ -58,6 +58,7 @@ import com.guavacare.ai.presentation.screens.home.AuthRequiredFeatureGate
 import com.guavacare.ai.presentation.screens.home.HomeScreen
 import com.guavacare.ai.presentation.screens.insights.InsightsScreen
 import com.guavacare.ai.presentation.screens.profile.ProfileScreen
+import com.guavacare.ai.presentation.screens.research.ResearchBenchmarkScreen
 import com.guavacare.ai.presentation.screens.scanner.ScannerScreen
 import com.guavacare.ai.presentation.screens.settings.AboutResearchScreen
 import com.guavacare.ai.presentation.screens.settings.PrivacyPolicyScreen
@@ -697,6 +698,15 @@ fun GuavaCareApp(viewModel: MainViewModel) {
                         composable(GuavaCareRoutes.ROUTE_RESEARCH) {
                             AboutResearchScreen(
                                 strings = strings,
+                                onBack = { navController.popBackStack() },
+                                onOpenBenchmarkLab = {
+                                    navController.navigate(GuavaCareRoutes.ROUTE_RESEARCH_BENCHMARK)
+                                }
+                            )
+                        }
+
+                        composable(GuavaCareRoutes.ROUTE_RESEARCH_BENCHMARK) {
+                            ResearchBenchmarkScreen(
                                 onBack = { navController.popBackStack() }
                             )
                         }

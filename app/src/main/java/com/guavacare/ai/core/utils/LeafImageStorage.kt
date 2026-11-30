@@ -60,6 +60,44 @@ class LeafImageStorage(private val context: Context) {
         decodeAndOrientBitmap(path)
     }
 
+    private val heatmapsDir: File
+        get() = File(scansDir, "heatmaps").apply {
+            if (!exists()) mkdirs()
+        }
+
+    private fun companionHeatmapFile(scanImagePath: String): File? {
+        if (scanImagePath.isBlank()) return null
+        val baseName = File(scanImagePath).nameWithoutExtension
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        if (baseName.isBlank()) return null
+        return File(heatmapsDir, "${baseName}_xai.png")
+    }
+
+    suspend fun saveExplainabilityHeatmap(scanImagePath: String, heatmap: Bitmap): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = companionHeatmapFile(scanImagePath) ?: return@runCatching null
+                FileOutputStream(target).use { fos ->
+                    heatmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+                target.absolutePath
+            }.getOrNull()
+        }
+
+    suspend fun loadExplainabilityHeatmap(scanImagePath: String): Bitmap? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val target = companionHeatmapFile(scanImagePath) ?: return@runCatching null
+                if (!target.exists() || !target.isFile || target.length() <= 0L) {
+                    return@runCatching null
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(target.absolutePath, opts)
+            }.getOrNull()
+        }
+
     fun deleteImageSafely(path: String) {
         runCatching {
             if (path.isBlank()) return
@@ -68,17 +106,27 @@ class LeafImageStorage(private val context: Context) {
             if (target.exists() && target.canonicalPath.startsWith(basePrefix)) {
                 target.delete()
             }
+            companionHeatmapFile(path)?.let { hm ->
+                if (hm.exists() && hm.canonicalPath.startsWith(basePrefix)) {
+                    hm.delete()
+                }
+            }
         }
     }
 
     fun deleteAllScanImages() {
         runCatching {
-            scansDir.listFiles()?.forEach { it.delete() }
+            heatmapsDir.listFiles()?.forEach { it.delete() }
+            scansDir.listFiles()?.forEach { child ->
+                if (child.isFile) child.delete()
+            }
         }
     }
 
     fun calculateStorageBytes(): Long {
-        return scansDir.listFiles()?.sumOf { it.length() } ?: 0L
+        val scanBytes = scansDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        val heatmapBytes = heatmapsDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        return scanBytes + heatmapBytes
     }
 
     private fun decodeAndOrientBitmap(filePath: String, maxDimension: Int = 1440): Bitmap? {

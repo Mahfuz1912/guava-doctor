@@ -1145,6 +1145,16 @@ class MainViewModel(
             isMockResult = prediction.isMockResult
         )
         val localId = container.scanRepository.saveScan(record)
+        // Persist genuine model-based heatmap PNG alongside the scan image so reopening preserves exact CAM fidelity
+        if (!prediction.isMockResult &&
+            (prediction.explainability.method == ExplanationMethodType.SVM_WEIGHTED_FEATURE_MAP_CAM ||
+                prediction.explainability.method == ExplanationMethodType.HYBRID_OCCLUSION_SENSITIVITY)
+        ) {
+            container.imageStorage.saveExplainabilityHeatmap(
+                scanImagePath = prediction.imagePath,
+                heatmap = prediction.explainability.heatmapBitmap
+            )
+        }
         val uid = (_authState.value as? AuthUiState.Authenticated)?.profile?.userId
         if (uid != null) {
             val savedRecord = record.copy(id = localId)
@@ -1179,26 +1189,69 @@ class MainViewModel(
     fun reopenSavedScan(record: ScanRecord, onReadyNavigate: () -> Unit) {
         viewModelScope.launch {
             val bitmap = container.imageStorage.loadOrientedBitmap(record.imagePath)
-            val explainability = withContext(Dispatchers.Default) {
-                val fallbackMap = if (bitmap != null) {
-                    HybridExplainabilityEngine().computeDevMockContrastMap(bitmap)
+            val storedMethod = runCatching {
+                ExplanationMethodType.valueOf(record.explanationMethod)
+            }.getOrNull()
+
+            // Priority 1: Load genuine persisted model heatmap PNG if available on device
+            val persistedHeatmap = if (!record.isMockResult &&
+                (storedMethod == ExplanationMethodType.SVM_WEIGHTED_FEATURE_MAP_CAM ||
+                    storedMethod == ExplanationMethodType.HYBRID_OCCLUSION_SENSITIVITY)
+            ) {
+                container.imageStorage.loadExplainabilityHeatmap(record.imagePath)
+            } else {
+                null
+            }
+
+            val explainability = if (persistedHeatmap != null && storedMethod != null) {
+                ExplainabilityResult(
+                    method = storedMethod,
+                    heatmapBitmap = persistedHeatmap,
+                    gridWidth = if (storedMethod == ExplanationMethodType.SVM_WEIGHTED_FEATURE_MAP_CAM) 7 else 5,
+                    gridHeight = if (storedMethod == ExplanationMethodType.SVM_WEIGHTED_FEATURE_MAP_CAM) 7 else 5,
+                    generationTimeMs = 0L
+                )
+            } else {
+                // Priority 2: Regenerate genuine model-based explanation (SVM-Weighted CAM or Occlusion) on device
+                val regenerated = if (bitmap != null && !record.isMockResult) {
+                    container.inferenceEngine.regenerateModelExplainability(
+                        bitmap = bitmap,
+                        targetClass = record.predictedClass
+                    )?.also { result ->
+                        container.imageStorage.saveExplainabilityHeatmap(
+                            scanImagePath = record.imagePath,
+                            heatmap = result.heatmapBitmap
+                        )
+                    }
                 } else {
-                    ExplainabilityResult(
-                        method = ExplanationMethodType.DEV_MOCK_VISUAL_CONTRAST,
-                        heatmapBitmap = createBitmap(
-                            ModelConstants.INPUT_IMAGE_SIZE,
-                            ModelConstants.INPUT_IMAGE_SIZE,
-                            Bitmap.Config.ARGB_8888
-                        ),
-                        gridWidth = 1,
-                        gridHeight = 1,
-                        generationTimeMs = 0L
-                    )
+                    null
                 }
-                val resolvedMethod = runCatching {
-                    ExplanationMethodType.valueOf(record.explanationMethod)
-                }.getOrDefault(fallbackMap.method)
-                fallbackMap.copy(method = resolvedMethod)
+
+                // Priority 3: Honest heuristic fallback — NEVER mislabeled as SVM-Weighted CAM
+                regenerated ?: withContext(Dispatchers.Default) {
+                    val fallbackMethod = if (record.isMockResult) {
+                        ExplanationMethodType.DEV_MOCK_VISUAL_CONTRAST
+                    } else {
+                        ExplanationMethodType.SAVED_HEURISTIC_CONTRAST_FALLBACK
+                    }
+                    if (bitmap != null) {
+                        HybridExplainabilityEngine()
+                            .computeDevMockContrastMap(bitmap)
+                            .copy(method = fallbackMethod)
+                    } else {
+                        ExplainabilityResult(
+                            method = fallbackMethod,
+                            heatmapBitmap = createBitmap(
+                                ModelConstants.INPUT_IMAGE_SIZE,
+                                ModelConstants.INPUT_IMAGE_SIZE,
+                                Bitmap.Config.ARGB_8888
+                            ),
+                            gridWidth = 1,
+                            gridHeight = 1,
+                            generationTimeMs = 0L
+                        )
+                    }
+                }
             }
 
             val scores = ScanRepository.decodeScoresJson(record.allScoresJson)

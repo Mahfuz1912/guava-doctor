@@ -504,6 +504,7 @@ fun PrivacyPolicyScreen(
 fun AboutResearchScreen(
     strings: AppStrings,
     onBack: () -> Unit,
+    onOpenBenchmarkLab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -551,6 +552,31 @@ fun AboutResearchScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            item {
+                SettingsGroupCard(title = "On-Device Physical Benchmark & Validation Lab") {
+                    Text(
+                        text = "Run 10 warm-up + 100 measured System.nanoTime() inference runs and Colab-vs-Android prediction-equivalence verification directly on this smartphone, then export CSV, Markdown, and JSON reports.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenBenchmarkLab,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("open_research_benchmark_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Memory,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open Benchmark & Equivalence Lab")
+                    }
                 }
             }
 

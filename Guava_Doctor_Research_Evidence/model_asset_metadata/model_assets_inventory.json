@@ -1,0 +1,129 @@
+{
+  "audit_date": "2026-11-30",
+  "application": {
+    "name": "Guava Doctor",
+    "version_name": "3.0",
+    "version_code": 6,
+    "application_id": "com.aistudio.guavacare.bgvkmq"
+  },
+  "ml_assets": [
+    {
+      "filename": "feature_extractor_fp16.tflite",
+      "project_path": "app/src/main/assets/models/feature_extractor_fp16.tflite",
+      "category": "cnn_feature_extractor_and_spatial_map",
+      "format": "TFLite FlatBuffer (TFL3 v3, MLIR Converted)",
+      "size_bytes": 4482092,
+      "size_mb_decimal": 4.482092,
+      "size_mib_binary": 4.274456,
+      "subgraph_count": 1,
+      "tensor_count": 273,
+      "operator_count": 167,
+      "tensor_dtypes": {
+        "FLOAT32": 168,
+        "FLOAT16": 104,
+        "INT32": 1
+      },
+      "inputs": [
+        {
+          "index": 0,
+          "name": "serving_default_keras_tensor:0",
+          "shape": [1, 224, 224, 3],
+          "dtype": "FLOAT32"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "tensor_id": 271,
+          "name": "StatefulPartitionedCall_1:1",
+          "shape": [1, 7, 7, 1280],
+          "dtype": "FLOAT32",
+          "role": "pre_gap_spatial_feature_map_for_svm_weighted_cam"
+        },
+        {
+          "index": 1,
+          "tensor_id": 272,
+          "name": "StatefulPartitionedCall_1:0",
+          "shape": [1, 1280],
+          "dtype": "FLOAT32",
+          "role": "global_average_pooled_embedding"
+        }
+      ],
+      "quantization": "FP16 weight-only quantization with FLOAT32 inputs, activations, and outputs",
+      "loading_mechanism": "FileChannel.map(READ_ONLY) MappedByteBuffer with noCompress += tflite"
+    },
+    {
+      "filename": "scaler_mean.json",
+      "project_path": "app/src/main/assets/classifier/scaler_mean.json",
+      "category": "standard_scaler",
+      "format": "UTF-8 JSON",
+      "size_bytes": 26004,
+      "size_mb_decimal": 0.026004,
+      "size_mib_binary": 0.024799,
+      "shape": [1280],
+      "stats": { "min": 0.004890, "max": 2.063315, "zero_count": 0 }
+    },
+    {
+      "filename": "scaler_scale.json",
+      "project_path": "app/src/main/assets/classifier/scaler_scale.json",
+      "category": "standard_scaler",
+      "format": "UTF-8 JSON",
+      "size_bytes": 25827,
+      "size_mb_decimal": 0.025827,
+      "size_mib_binary": 0.024631,
+      "shape": [1280],
+      "stats": { "min": 0.035835, "max": 1.206651, "zero_count": 0 }
+    },
+    {
+      "filename": "svm_coef.json",
+      "project_path": "app/src/main/assets/classifier/svm_coef.json",
+      "category": "linear_svm",
+      "format": "UTF-8 JSON",
+      "size_bytes": 289480,
+      "size_mb_decimal": 0.289480,
+      "size_mib_binary": 0.276070,
+      "shape": [10, 1280],
+      "stats": { "min": -0.064709, "max": 0.058797 }
+    },
+    {
+      "filename": "svm_intercept.json",
+      "project_path": "app/src/main/assets/classifier/svm_intercept.json",
+      "category": "linear_svm",
+      "format": "UTF-8 JSON",
+      "size_bytes": 231,
+      "size_mb_decimal": 0.000231,
+      "size_mib_binary": 0.000220,
+      "shape": [10],
+      "stats": { "min": -0.595668, "max": 0.634761 }
+    },
+    {
+      "filename": "class_labels.json",
+      "project_path": "app/src/main/assets/classifier/class_labels.json",
+      "category": "linear_svm_metadata",
+      "format": "UTF-8 JSON",
+      "size_bytes": 519,
+      "size_mb_decimal": 0.000519,
+      "size_mib_binary": 0.000495,
+      "model_version": "mobilenetv2_fp16_linear_svm_ovo_v1",
+      "classes": ["Anthracnose", "Healthy", "Nutrient Stress", "Pest Damage", "Sooty Mold"],
+      "svm_kernel": "linear",
+      "multiclass_strategy": "ovo",
+      "sklearn_estimator": "SVC(kernel=linear)",
+      "calibrated_probabilities_available": false,
+      "svm_C_hyperparameter_recorded": false
+    }
+  ],
+  "totals": {
+    "cnn_feature_extractor_bytes": 4482092,
+    "scaler_bytes": 51831,
+    "svm_bytes": 290230,
+    "separate_explainability_assets_bytes": 0,
+    "total_deployed_ml_assets_bytes": 4824153,
+    "total_deployed_ml_assets_mb_decimal": 4.824153,
+    "total_deployed_ml_assets_mib_binary": 4.600671,
+    "non_ml_advisory_json_bytes": 36035,
+    "debug_apk_bytes": 53509483,
+    "release_apk_v3_bytes": null,
+    "prior_documented_reference_total_mb": "14.03 MB (DISCREPANCY: Python/Colab serialized footprint vs 4.82 MB / 4.60 MiB deployed Android ML assets)"
+  }
+}

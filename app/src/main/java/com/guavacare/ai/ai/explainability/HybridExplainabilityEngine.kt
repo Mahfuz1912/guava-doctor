@@ -37,6 +37,12 @@ enum class ExplanationMethodType(
         titleBn = "ডেভ মক — পাতার রঙের বৈসাদৃশ্য মানচিত্র",
         descriptionEn = "Development mock preview highlighting local color and texture anomalies on the leaf image. Replace with real trained model assets for genuine SVM attribution.",
         descriptionBn = "এটি কেবল ডেভেলপমেন্ট মক প্রিভিউ যা পাতার রঙের অস্বাভাবিকতা দেখায়। প্রকৃত এআই ব্যাখ্যার জন্য প্রশিক্ষিত মডেল যুক্ত করুন।"
+    ),
+    SAVED_HEURISTIC_CONTRAST_FALLBACK(
+        titleEn = "Heuristic Contrast Visualization (Fallback — Not SVM CAM)",
+        titleBn = "হিউরিস্টিক রঙের বৈসাদৃশ্য মানচিত্র (ফলব্যাক — SVM CAM নয়)",
+        descriptionEn = "The original model-based CAM heatmap could not be loaded or regenerated for this saved record. This fallback displays a local color-contrast heuristic rather than SVM-Weighted Feature-Map CAM.",
+        descriptionBn = "এই সংরক্ষিত স্ক্যানের মূল মডেল-ভিত্তিক CAM হিটম্যাপ লোড বা পুনর্গঠন করা সম্ভব হয়নি। এটি কেবল রঙের বৈসাদৃশ্যভিত্তিক অনুমান, প্রকৃত SVM-ওয়েটেড CAM নয়।"
     )
 }
 

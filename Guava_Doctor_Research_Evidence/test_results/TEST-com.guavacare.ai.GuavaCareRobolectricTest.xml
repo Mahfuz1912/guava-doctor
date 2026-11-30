@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.guavacare.ai.GuavaCareRobolectricTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-11-30T06:11:35.794Z" hostname="localhost" time="0.567">
+  <properties/>
+  <testcase name="goldenOliveAndDarkSootyGuavaLeavesPassLeafValidator" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.054"/>
+  <testcase name="realTrainedClassifierAssetsLoadAndComputeFiniteOvoScores" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.114"/>
+  <testcase name="productionModeNeverSilentlyReturnsMockPredictionsWhenModelIsPresent" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.08"/>
+  <testcase name="roomPersistenceSavesRetrievesAndSafelyDeletesAssociatedImageFile" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.063"/>
+  <testcase name="advisoryAssetLoadsAllFiveClassesInEnglishAndBangla" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.03"/>
+  <testcase name="modelFileStorageRejectsNonTfliteBinaryFiles" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.028"/>
+  <testcase name="allFiveRealGuavaLeafParityImagesPassLeafValidator" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.069"/>
+  <testcase name="nonLeafImagesAreFlaggedAndRejectedEvenWhenStrictGateIsDisabled" classname="com.guavacare.ai.GuavaCareRobolectricTest" time="0.125"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[Nov 30, 2026 6:11:36 AM org.tensorflow.lite.TensorFlowLite <clinit>
+INFO: Didn't load native library: LiteRt
+Nov 30, 2026 6:11:36 AM org.tensorflow.lite.TensorFlowLite <clinit>
+INFO: Didn't load native library: tensorflowlite_jni_gms_client
+]]></system-err>
+</testsuite>

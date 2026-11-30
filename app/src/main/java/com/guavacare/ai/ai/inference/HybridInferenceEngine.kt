@@ -133,6 +133,53 @@ class HybridInferenceEngine(
             qualityValidator.validate(bitmap)
         }
 
+    /**
+     * Regenerates a genuine model-based explanation (Path A SVM-Weighted Feature-Map CAM, or
+     * Path B Hybrid Occlusion fallback if single-output) for a previously saved scan whose
+     * original heatmap PNG was not persisted. Returns null if trained model assets or native
+     * LiteRT runtime are unavailable so the caller can fall back honestly.
+     */
+    suspend fun regenerateModelExplainability(
+        bitmap: Bitmap,
+        targetClass: GuavaLeafClass
+    ): com.guavacare.ai.ai.explainability.ExplainabilityResult? = withContext(Dispatchers.Default) {
+        runCatching {
+            val health = modelValidator.inspect()
+            if (!health.isProductionReady) return@runCatching null
+            ensureProductionPipelineLoaded(health.modelVersion)
+            val extractor = requireNotNull(featureExtractor)
+            val scaler = requireNotNull(standardScaler)
+            val svm = requireNotNull(svmClassifier)
+
+            val inputBuffer = preprocessor.preprocessToByteBuffer(bitmap)
+            val extraction = extractor.extractFeatures(inputBuffer, includeSpatialMap = true)
+            val classIndex = svm.classes.indexOf(targetClass).takeIf { it >= 0 } ?: return@runCatching null
+
+            val spatialMap = extraction.spatialFeatureMap
+            if (spatialMap != null) {
+                explainabilityEngine.computeSvmWeightedFeatureMapCam(
+                    spatialMap = spatialMap,
+                    predictedClassIndex = classIndex,
+                    scaler = scaler,
+                    svm = svm
+                )
+            } else {
+                val scaled = scaler.transform(extraction.featureVector)
+                val pred = svm.predict(scaled)
+                val baselineScore = pred.allScores[targetClass] ?: pred.decisionScore
+                explainabilityEngine.computeHybridOcclusionSensitivity(
+                    sourceBitmap = bitmap,
+                    baselinePredictedClassIndex = classIndex,
+                    baselineDecisionScore = baselineScore,
+                    extractor = extractor,
+                    scaler = scaler,
+                    svm = svm,
+                    gridSize = occlusionGridSize
+                )
+            }
+        }.getOrNull()
+    }
+
     suspend fun analyzeLeaf(
         bitmap: Bitmap,
         imagePath: String,

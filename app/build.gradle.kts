@@ -66,6 +66,11 @@ android {
   androidResources {
     noCompress += "tflite"
   }
+  sourceSets {
+    getByName("main") {
+      assets.srcDirs("src/main/assets", "src/androidTest/assets")
+    }
+  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false

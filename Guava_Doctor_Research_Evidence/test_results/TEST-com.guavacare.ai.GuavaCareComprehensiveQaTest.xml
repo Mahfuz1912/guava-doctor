@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.guavacare.ai.GuavaCareComprehensiveQaTest" tests="13" skipped="0" failures="0" errors="0" timestamp="2026-11-30T06:11:33.642Z" hostname="localhost" time="2.138">
+  <properties/>
+  <testcase name="homeScreenQuickScanAndSettingsButtonsAreAccessible" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.163"/>
+  <testcase name="qualityValidatorDetectsSmallDarkBrightBlurryAndAcceptsLeafOnWhitePaper" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.195"/>
+  <testcase name="homeSettingsPrivacyAndDiagnosisScreensRenderCleanlyWithoutRegressions" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.144"/>
+  <testcase name="scannerScreenShowsBanglaNonLeafWarningAndTriggersRetakeCallback" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.159"/>
+  <testcase name="orchardInsightsHandlesEmptyAndOldRecordsAccurately" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.115"/>
+  <testcase name="diagnosisScreenRendersWithInMemoryFallbackBitmapAndAdvisory" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.301"/>
+  <testcase name="allBilingualStringsAreNonBlankInBothEnglishAndBangla" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.082"/>
+  <testcase name="homeAndPrivacyPolicyScreensRenderCleanly" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.094"/>
+  <testcase name="historyScreenShowsEmptyFilterResetAndCleanDetailDialog" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.128"/>
+  <testcase name="leafImageStorageRespectsDirectoryBoundaryAndCleansCorruptedImports" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.072"/>
+  <testcase name="explainabilityEngineHandlesCamMockContrastAndZeroGridsSafely" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.065"/>
+  <testcase name="aboutTabReplacesAdvisoryAndRendersAboutScreenActions" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.371"/>
+  <testcase name="scanRepositoryHandlesMetadataUpdatesScoreJsonAndDeleteAll" classname="com.guavacare.ai.GuavaCareComprehensiveQaTest" time="0.242"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

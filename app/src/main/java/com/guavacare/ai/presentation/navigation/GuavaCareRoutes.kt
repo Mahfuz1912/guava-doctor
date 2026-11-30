@@ -23,6 +23,7 @@ object GuavaCareRoutes {
     const val ROUTE_ABOUT = "about"
     const val ROUTE_SETTINGS = "settings"
     const val ROUTE_RESEARCH = "research"
+    const val ROUTE_RESEARCH_BENCHMARK = "research_benchmark"
     const val ROUTE_PRIVACY_POLICY = "privacy_policy"
     const val ROUTE_LOGIN = "login"
     const val ROUTE_REGISTER = "register"
