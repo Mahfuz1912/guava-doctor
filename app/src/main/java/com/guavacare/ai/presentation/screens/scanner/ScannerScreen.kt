@@ -183,7 +183,11 @@ fun ScannerScreen(
 
     val isCameraLive = hasCameraPermission && cameraError == null
     val hasFlash = isCameraLive && boundCamera?.cameraInfo?.hasFlashUnit() == true
-    val canCapture = isCameraLive && imageCapture != null && !isCapturingFrame && scanFlowState !is ScanFlowState.Processing
+    val canCapture = isCameraLive &&
+        imageCapture != null &&
+        !isCapturingFrame &&
+        !isVerifyingModel &&
+        scanFlowState !is ScanFlowState.Processing
     val isFullOverlayActive = scanFlowState is ScanFlowState.Preview || scanFlowState is ScanFlowState.NonLeafWarning
 
     Box(
@@ -260,6 +264,68 @@ fun ScannerScreen(
 
             if (devMockModeEnabled) {
                 DevMockModeBanner(text = strings.devMockBanner)
+            }
+
+            if (isVerifyingModel) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scanner_model_loading_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = strings.modelLoadingBanner,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            } else if (modelHealth?.runtimeError != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scanner_model_error_banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = strings.modelSelfCheckErrorTitle,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = strings.modelSelfCheckErrorTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = modelHealth.runtimeError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
             }
 
             // Main Camera Viewport Container
@@ -415,6 +481,7 @@ fun ScannerScreen(
                                     }
                                     Button(
                                         onClick = onConfirmPreview,
+                                        enabled = !isVerifyingModel,
                                         modifier = Modifier
                                             .weight(1.25f)
                                             .defaultMinSize(minHeight = 50.dp)
@@ -429,7 +496,7 @@ fun ScannerScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = strings.analyzeLeaf,
+                                            text = if (isVerifyingModel) strings.modelLoadingBanner else strings.analyzeLeaf,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )

@@ -591,27 +591,27 @@ fun AboutResearchScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "MobileNetV2 (FP16 TFLite) → StandardScaler → Linear SVM",
+                            text = "MobileNetV2 (FP16 TFLite) → Linear SVM (OvO, scaler folded in)",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    DiagnosticMonoLine("Input Tensor", "224 × 224 × 3 RGB, normalized [-1, 1]")
-                    DiagnosticMonoLine("Deep Features", "1280-D MobileNetV2 global embedding")
-                    DiagnosticMonoLine("Feature Scaling", "scikit-learn StandardScaler (mean / scale)")
-                    DiagnosticMonoLine("Classifier", "Linear SVM (exact OvR / OvO decision function)")
-                    DiagnosticMonoLine("Explainability", "SVM-Weighted Feature-Map CAM / Occlusion Attribution")
+                    DiagnosticMonoLine("Input Tensor", "Center-crop square → 224 × 224 × 3 RGB, [-1, 1]")
+                    DiagnosticMonoLine("Deep Features", "1280-D MobileNetV2 float32 embedding")
+                    DiagnosticMonoLine("Classifier", "Plain OvO Linear SVM (10 pairs, majority vote)")
+                    DiagnosticMonoLine("Confidence", "Vote-based tier (4/4 High, 3/4 Medium, ≤2 Low)")
+                    DiagnosticMonoLine("Explainability", "On-Device Occlusion Attribution / Feature-Map CAM")
                 }
             }
 
             item {
-                SettingsGroupCard(title = "Reference Paper Measurements (Not Guaranteed on All Devices)") {
-                    DiagnosticMonoLine("Reference Test Accuracy", ModelConstants.REFERENCE_TEST_ACCURACY)
-                    DiagnosticMonoLine("Feature Extractor Size", ModelConstants.REFERENCE_FEATURE_EXTRACTOR_SIZE)
-                    DiagnosticMonoLine("Total Hybrid Model Size", ModelConstants.REFERENCE_TOTAL_MODEL_SIZE)
-                    DiagnosticMonoLine("Reported Benchmark Time", ModelConstants.REFERENCE_INFERENCE_TIME)
+                SettingsGroupCard(title = "Model Info & Leakage-Controlled Evaluation") {
+                    DiagnosticMonoLine("Model Parameters", ModelConstants.REFERENCE_PARAMETER_COUNT)
+                    DiagnosticMonoLine("On-Device Model Size", ModelConstants.REFERENCE_TOTAL_MODEL_SIZE)
+                    DiagnosticMonoLine("Test Set Accuracy", "${ModelConstants.REFERENCE_TEST_ACCURACY} (5 classes)")
+                    DiagnosticMonoLine("Runtime", "100% Offline On-Device (LiteRT CPU)")
                     Text(
-                        text = "Actual Android inference latency depends on device CPU/SoC, thermal state, and active explainability mode. Live device latency is measured per scan.",
+                        text = "Evaluated on a leakage-controlled test set. This tool supports, not replaces, expert diagnosis.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

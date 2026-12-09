@@ -74,9 +74,9 @@ private class LiteRtInterpreterBackend(
  * Persistent TensorFlow Lite / LiteRT Interpreter wrapper for MobileNetV2 FP16 feature extraction.
  * Keeps the interpreter warm in memory to avoid repeated initialization latency per scan.
  *
- * Loads `feature_extractor_fp16.tflite` from:
- *  1. App-private internal storage (`filesDir/models/feature_extractor_fp16.tflite`) if imported in-app, OR
- *  2. Bundled APK assets (`assets/models/feature_extractor_fp16.tflite`).
+ * Loads `guava_features_fp16.tflite` from:
+ *  1. App-private internal storage (`filesDir/models/guava_features_fp16.tflite`) if imported in-app, OR
+ *  2. Bundled APK assets (`assets/models/guava_features_fp16.tflite`).
  *
  * Supports both:
  *  - Single-output TFLite: `[1, 224, 224, 3]` -> `[1, 1280]`
@@ -250,7 +250,7 @@ class TFLiteFeatureExtractor internal constructor(
             }
         } catch (e: Exception) {
             throw FileNotFoundException(
-                "Missing feature_extractor_fp16.tflite in APK assets ($modelAssetPath) and app storage. " +
+                "Missing guava_features_fp16.tflite in APK assets ($modelAssetPath) and app storage. " +
                     "Import the .tflite file in Settings or bundle it under app/src/main/assets/$modelAssetPath."
             ).apply { initCause(e) }
         }

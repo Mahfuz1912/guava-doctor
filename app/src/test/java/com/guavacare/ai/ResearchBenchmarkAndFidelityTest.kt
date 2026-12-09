@@ -14,7 +14,6 @@ import androidx.core.graphics.createBitmap
 import androidx.test.core.app.ApplicationProvider
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
 import com.guavacare.ai.ai.classifier.PairwiseSvmScore
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
 import com.guavacare.ai.ai.explainability.ExplanationMethodType
 import com.guavacare.ai.ai.featureextractor.InterpreterBackend
@@ -203,20 +202,15 @@ class ResearchBenchmarkAndFidelityTest {
     @Test
     fun linearSvmComputePairwiseScoresReturnsTenFiniteOvoPairsMatchingBundledWeights() {
         val validator = ModelValidator(context)
-        val scaler = StandardScaler.fromJson(
-            meanJson = validator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-            scaleJson = validator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
-        )
         val svm = LinearSVMClassifier.fromJson(
-            labelsJson = validator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-            coefJson = validator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-            interceptJson = validator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+            weightsJson = validator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+            labelsJson = validator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+            enforceProductionContract = true
         )
 
         val syntheticRaw = FloatArray(ModelConstants.FEATURE_DIMENSION) { idx -> (idx % 17) * 0.05f }
-        val scaled = scaler.transform(syntheticRaw)
-        val pairwise = svm.computePairwiseScores(scaled)
-        val pred = svm.predict(scaled)
+        val pairwise = svm.computePairwiseScores(syntheticRaw)
+        val pred = svm.predict(syntheticRaw)
 
         assertEquals(SvmMulticlassStrategy.OVO, svm.strategy)
         assertEquals(10, pairwise.size)

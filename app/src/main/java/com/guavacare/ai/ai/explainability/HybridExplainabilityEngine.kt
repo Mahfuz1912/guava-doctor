@@ -6,7 +6,6 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.set
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.featureextractor.TFLiteFeatureExtractor
 import com.guavacare.ai.ai.preprocessing.ImagePreprocessor
 import com.guavacare.ai.core.constants.ModelConstants
@@ -23,14 +22,14 @@ enum class ExplanationMethodType(
     SVM_WEIGHTED_FEATURE_MAP_CAM(
         titleEn = "SVM-Weighted MobileNetV2 Feature-Map CAM",
         titleBn = "SVM-ওয়েটেড MobileNetV2 ফিচার-ম্যাপ CAM",
-        descriptionEn = "Mathematically exact projection of the scaled Linear SVM hyperplane weights (w_c / σ) onto MobileNetV2's final convolutional spatial feature map prior to global average pooling.",
-        descriptionBn = "গ্লোবাল অ্যাভারেজ পুলিংয়ের আগে MobileNetV2-এর চূড়ান্ত কনভলিউশনাল ফিচার ম্যাপে স্কেলকৃত Linear SVM ওয়েটের (w_c / σ) গাণিতিক প্রজেকশন।"
+        descriptionEn = "Mathematically exact projection of the Linear SVM hyperplane weights (with scaling folded in) onto MobileNetV2's final convolutional spatial feature map prior to global average pooling.",
+        descriptionBn = "গ্লোবাল অ্যাভারেজ পুলিংয়ের আগে MobileNetV2-এর চূড়ান্ত কনভলিউশনাল ফিচার ম্যাপে Linear SVM ওয়েটের গাণিতিক প্রজেকশন।"
     ),
     HYBRID_OCCLUSION_SENSITIVITY(
         titleEn = "Linear SVM Occlusion Sensitivity Attribution",
         titleBn = "Linear SVM অক্লুশন সংবেদনশীলতা মানচিত্র",
-        descriptionEn = "Measured directly through the full MobileNetV2 + StandardScaler + Linear SVM pipeline by masking structured spatial patches and recording drops in the predicted class decision score.",
-        descriptionBn = "সম্পূর্ণ MobileNetV2 + StandardScaler + Linear SVM মডেলের ভেতর দিয়ে ছবির বিভিন্ন অংশ ঢেকে ডিসিশন স্কোরের পরিবর্তন পরিমাপ করে তৈরি।"
+        descriptionEn = "Measured directly through the on-device MobileNetV2 + Linear SVM pipeline by masking structured spatial patches and recording drops in the predicted class OvO margin.",
+        descriptionBn = "অন-ডিভাইস MobileNetV2 + Linear SVM মডেলের ভেতর দিয়ে ছবির বিভিন্ন অংশ ঢেকে নির্ণীত শ্রেণির ডিসিশন মার্জিনের পরিবর্তন পরিমাপ করে তৈরি।"
     ),
     DEV_MOCK_VISUAL_CONTRAST(
         titleEn = "DEV MOCK — Leaf Lesion Contrast Map",
@@ -39,10 +38,10 @@ enum class ExplanationMethodType(
         descriptionBn = "এটি কেবল ডেভেলপমেন্ট মক প্রিভিউ যা পাতার রঙের অস্বাভাবিকতা দেখায়। প্রকৃত এআই ব্যাখ্যার জন্য প্রশিক্ষিত মডেল যুক্ত করুন।"
     ),
     SAVED_HEURISTIC_CONTRAST_FALLBACK(
-        titleEn = "Heuristic Contrast Visualization (Fallback — Not SVM CAM)",
-        titleBn = "হিউরিস্টিক রঙের বৈসাদৃশ্য মানচিত্র (ফলব্যাক — SVM CAM নয়)",
-        descriptionEn = "The original model-based CAM heatmap could not be loaded or regenerated for this saved record. This fallback displays a local color-contrast heuristic rather than SVM-Weighted Feature-Map CAM.",
-        descriptionBn = "এই সংরক্ষিত স্ক্যানের মূল মডেল-ভিত্তিক CAM হিটম্যাপ লোড বা পুনর্গঠন করা সম্ভব হয়নি। এটি কেবল রঙের বৈসাদৃশ্যভিত্তিক অনুমান, প্রকৃত SVM-ওয়েটেড CAM নয়।"
+        titleEn = "Heuristic Contrast Visualization (Fallback — Not SVM Attribution)",
+        titleBn = "হিউরিস্টিক রঙের বৈসাদৃশ্য মানচিত্র (ফলব্যাক — SVM ব্যাখ্যা নয়)",
+        descriptionEn = "The original model-based heatmap could not be loaded or regenerated for this saved record. This fallback displays a local color-contrast heuristic rather than model attribution.",
+        descriptionBn = "এই সংরক্ষিত স্ক্যানের মূল মডেল-ভিত্তিক হিটম্যাপ লোড বা পুনর্গঠন করা সম্ভব হয়নি। এটি কেবল রঙের বৈসাদৃশ্যভিত্তিক অনুমান।"
     )
 }
 
@@ -55,21 +54,20 @@ data class ExplainabilityResult(
 )
 
 /**
- * Scientifically honest explainability engine tailored specifically for a
- * MobileNetV2 + StandardScaler + Linear SVM hybrid classifier.
+ * Scientifically honest explainability engine tailored specifically for the
+ * MobileNetV2 + folded-scaler Linear SVM hybrid classifier.
  */
 class HybridExplainabilityEngine(
     private val preprocessor: ImagePreprocessor = ImagePreprocessor()
 ) {
 
     /**
-     * Path A: Exact linear CAM for GAP + StandardScaler + Linear SVM:
-     *   M[i, j] = ReLU( sum_k ( (w_{c,k} / scale_k) * A[i, j, k] ) )
+     * Path A: Exact linear CAM for GAP + folded-scaler Linear SVM:
+     *   M[i, j] = ReLU( sum_k ( w_eff[c, k] * A[i, j, k] ) )
      */
     fun computeSvmWeightedFeatureMapCam(
         spatialMap: Array<Array<FloatArray>>,
         predictedClassIndex: Int,
-        scaler: StandardScaler,
         svm: LinearSVMClassifier
     ): ExplainabilityResult {
         val startMs = System.currentTimeMillis()
@@ -77,11 +75,7 @@ class HybridExplainabilityEngine(
         val width = spatialMap.first().size
         val channels = spatialMap.first().first().size
 
-        val classWeights = svm.effectiveWeightsForClass(predictedClassIndex)
-        val effectiveWeights = FloatArray(channels) { k ->
-            val s = scaler.scale[k]
-            if (s == 0f) classWeights[k] else classWeights[k] / s
-        }
+        val effectiveWeights = svm.effectiveWeightsForClass(predictedClassIndex)
 
         val grid = Array(height) { FloatArray(width) }
         var maxVal = 0f
@@ -111,19 +105,18 @@ class HybridExplainabilityEngine(
 
     /**
      * Path B: Optimized Real Perturbation / Occlusion Sensitivity over the full single-output
-     * TFLite + StandardScaler + Linear SVM pipeline for the exact predicted class.
+     * MobileNetV2 TFLite + folded-scaler Linear SVM pipeline for the exact predicted class.
      *
      * Uses a single pre-normalized float array and a reusable direct ByteBuffer, mutating and
-     * restoring only the occluded patch pixels per grid cell to avoid per-patch Bitmap/Canvas/Buffer churn.
+     * restoring only the occluded patch pixels per grid cell to avoid per-patch Bitmap/Buffer churn.
      */
     fun computeHybridOcclusionSensitivity(
         sourceBitmap: Bitmap,
         baselinePredictedClassIndex: Int,
-        baselineDecisionScore: Float,
+        baselineMarginSum: Float,
         extractor: TFLiteFeatureExtractor,
-        scaler: StandardScaler,
         svm: LinearSVMClassifier,
-        gridSize: Int = 5
+        gridSize: Int = 4
     ): ExplainabilityResult {
         val startMs = System.currentTimeMillis()
         val resized = preprocessor.resizeForModel(sourceBitmap)
@@ -166,7 +159,6 @@ class HybridExplainabilityEngine(
         val patchStep = size / gridSize
         val grid = Array(gridSize) { FloatArray(gridSize) }
         var maxDrop = 0f
-        val targetClass = svm.classes[baselinePredictedClassIndex]
 
         for (gy in 0 until gridSize) {
             val top = gy * patchStep
@@ -188,9 +180,7 @@ class HybridExplainabilityEngine(
 
                 byteBuffer.rewind()
                 val feats = extractor.extractFeatures(byteBuffer, includeSpatialMap = false).featureVector
-                val scaled = scaler.transform(feats)
-                val pred = svm.predict(scaled)
-                val occludedScore = pred.allScores[targetClass] ?: baselineDecisionScore
+                val occludedMargin = svm.classSignedMarginSum(feats, baselinePredictedClassIndex)
 
                 // Restore patch directly from pre-normalized base array
                 for (y in top until bottom) {
@@ -200,8 +190,8 @@ class HybridExplainabilityEngine(
                     floatBuffer.put(baseNormalized, startFloatIdx, rowFloatCount)
                 }
 
-                // Importance = drop in predicted class SVM score when region is occluded
-                val drop = max(0f, baselineDecisionScore - occludedScore)
+                // Importance = drop in predicted class signed OvO margin when region is occluded
+                val drop = max(0f, baselineMarginSum - occludedMargin)
                 grid[gy][gx] = drop
                 if (drop > maxDrop) maxDrop = drop
             }
@@ -230,7 +220,6 @@ class HybridExplainabilityEngine(
         resized.getPixels(pixels, 0, size, 0, 0, size, size)
         if (resized != sourceBitmap) resized.recycle()
 
-        // Compute image median-like green reference inside central leaf area
         var avgR = 0.0
         var avgG = 0.0
         var avgB = 0.0
@@ -270,7 +259,6 @@ class HybridExplainabilityEngine(
                         n++
                     }
                 }
-                // Slight center-leaf spatial weighting so background corners stay calm
                 val cy = (gy + 0.5f) / gridSize - 0.5f
                 val cx = (gx + 0.5f) / gridSize - 0.5f
                 val radial = max(0.25f, 1.0f - (cx * cx + cy * cy) * 1.8f)

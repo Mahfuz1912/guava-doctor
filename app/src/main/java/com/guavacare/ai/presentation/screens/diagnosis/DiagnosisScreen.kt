@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.core.common.AppStrings
 import com.guavacare.ai.domain.model.AdvisoryArticle
 import com.guavacare.ai.domain.model.AppLanguage
@@ -72,6 +74,7 @@ import com.guavacare.ai.presentation.components.leafClassIcon
 import com.guavacare.ai.presentation.theme.LocalIsDarkTheme
 import com.guavacare.ai.presentation.theme.leafClassPalette
 import java.io.File
+import java.util.Locale
 
 private enum class ExplainabilityViewMode {
     ORIGINAL,
@@ -122,6 +125,13 @@ fun DiagnosisScreen(
     } else {
         pred.predictedClass.displayNameEn
     }
+
+    val confidenceTierLabel = when (pred.confidenceTier) {
+        VoteConfidenceTier.HIGH -> strings.confidenceHigh
+        VoteConfidenceTier.MEDIUM -> strings.confidenceMedium
+        VoteConfidenceTier.LOW -> strings.confidenceLowRetake
+    }
+    val voteCountText = String.format(Locale.US, strings.voteCountFormat, pred.winningVotes, pred.maxVotes)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -178,6 +188,7 @@ fun DiagnosisScreen(
                                     appendLine(strings.appTitle)
                                     if (pred.isMockResult) appendLine("[DEV MOCK MODE]")
                                     appendLine("${pred.predictedClass.displayNameEn} (${pred.predictedClass.displayNameBn})")
+                                    appendLine("${strings.confidenceLabel}: $confidenceTierLabel ($voteCountText)")
                                     if (orchardName.isNotBlank()) appendLine("Orchard: $orchardName")
                                     if (plotId.isNotBlank()) appendLine("Plot: $plotId")
                                     if (notes.isNotBlank()) appendLine("Notes: $notes")
@@ -187,7 +198,7 @@ fun DiagnosisScreen(
                                         bullets.take(3).forEach { appendLine("- $it") }
                                     }
                                     appendLine()
-                                    appendLine(strings.aiScreeningNotice)
+                                    appendLine(strings.modelInfoDisclaimer)
                                 }
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -279,16 +290,48 @@ fun DiagnosisScreen(
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val badgeContainerColor = when (pred.confidenceTier) {
+                                VoteConfidenceTier.HIGH -> MaterialTheme.colorScheme.primaryContainer
+                                VoteConfidenceTier.MEDIUM -> MaterialTheme.colorScheme.secondaryContainer
+                                VoteConfidenceTier.LOW -> MaterialTheme.colorScheme.tertiaryContainer
+                            }
+                            val badgeContentColor = when (pred.confidenceTier) {
+                                VoteConfidenceTier.HIGH -> MaterialTheme.colorScheme.onPrimaryContainer
+                                VoteConfidenceTier.MEDIUM -> MaterialTheme.colorScheme.onSecondaryContainer
+                                VoteConfidenceTier.LOW -> MaterialTheme.colorScheme.onTertiaryContainer
+                            }
+                            val compactBadgeLabel = when (pred.confidenceTier) {
+                                VoteConfidenceTier.HIGH -> "${strings.confidenceHigh} ($voteCountText)"
+                                VoteConfidenceTier.MEDIUM -> "${strings.confidenceMedium} ($voteCountText)"
+                                VoteConfidenceTier.LOW -> "${strings.confidenceLabel}: $voteCountText"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeContainerColor,
+                                modifier = Modifier.testTag("diagnosis_confidence_badge")
+                            ) {
+                                Text(
+                                    text = compactBadgeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeContentColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (pred.isLowMarginUncertain) {
+            if (pred.confidenceTier == VoteConfidenceTier.LOW || pred.isLowMarginUncertain) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("diagnosis_low_confidence_warning")
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
@@ -296,14 +339,15 @@ fun DiagnosisScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Warning,
-                                contentDescription = "Uncertain prediction",
+                                contentDescription = strings.confidenceLabel,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = strings.lowMarginWarning,
+                                text = strings.confidenceLowRetake,
                                 style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
@@ -581,6 +625,59 @@ fun DiagnosisScreen(
                                 Text(text = strings.scanAgain)
                             }
                         }
+                    }
+                }
+            }
+
+            // Compact Model Info & Expert Diagnosis Notice
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diagnosis_model_info_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = strings.modelInfoTitle,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.modelInfoTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = strings.modelInfoArchitecture,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = strings.modelInfoEvaluation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = strings.modelInfoDisclaimer,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

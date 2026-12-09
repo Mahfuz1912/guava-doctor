@@ -308,7 +308,7 @@ fun ResearchBenchmarkScreen(
             item(key = "latency_controls") {
                 BenchmarkCard(title = "1. Latency Benchmark (10 Warm-up + 100 Measured)") {
                     Text(
-                        text = "Uses bundled FP16 MobileNetV2 + StandardScaler + Linear SVM on LiteRT CPU (4 threads, batch size 1) with System.nanoTime() monotonic timing on a fixed input image.",
+                        text = "Uses bundled FP16 MobileNetV2 + folded-scaler OvO Linear SVM on LiteRT CPU (4 threads, batch size 1) with System.nanoTime() monotonic timing on a fixed input image.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -386,7 +386,7 @@ fun ResearchBenchmarkScreen(
             item(key = "equivalence_controls") {
                 BenchmarkCard(title = "2. Colab vs. Android Prediction Equivalence") {
                     Text(
-                        text = "Exports 1,280-D MobileNetV2 raw features, 1,280-D StandardScaler features, all 10 pairwise OvO Linear SVM scores, aggregated scores, and predicted classes to android_prediction_equivalence.json.",
+                        text = "Exports 1,280-D MobileNetV2 features, all 10 pairwise OvO Linear SVM scores, vote-based scores, and predicted classes to android_prediction_equivalence.json.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

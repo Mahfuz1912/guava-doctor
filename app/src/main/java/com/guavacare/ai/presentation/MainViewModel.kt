@@ -16,6 +16,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.ai.explainability.ExplainabilityResult
 import com.guavacare.ai.ai.explainability.ExplanationMethodType
 import com.guavacare.ai.ai.explainability.HybridExplainabilityEngine
@@ -1256,16 +1257,18 @@ class MainViewModel(
 
             val scores = ScanRepository.decodeScoresJson(record.allScoresJson)
                 .ifEmpty { mapOf(record.predictedClass to record.decisionScore) }
+            val inferredVotes = record.decisionScore.toInt().coerceIn(0, ModelConstants.MAX_OVO_VOTES)
+            val inferredTier = VoteConfidenceTier.fromVotes(inferredVotes)
 
             val prediction = PredictionResult(
                 imagePath = record.imagePath,
                 predictedClass = record.predictedClass,
                 decisionScore = record.decisionScore,
-                calibratedConfidence = record.calibratedConfidence,
+                calibratedConfidence = null,
                 marginToRunnerUp = record.marginToRunnerUp,
                 allScores = scores,
-                strategy = SvmMulticlassStrategy.OVR,
-                isLowMarginUncertain = record.marginToRunnerUp < ModelConstants.LOW_MARGIN_WARNING_THRESHOLD,
+                strategy = SvmMulticlassStrategy.OVO,
+                isLowMarginUncertain = inferredTier == VoteConfidenceTier.LOW,
                 qualityReport = ImageQualityReport(
                     isValid = true,
                     width = bitmap?.width ?: 0,
@@ -1285,8 +1288,11 @@ class MainViewModel(
                     totalInferenceMs = record.inferenceTimeMs,
                     coldInitTimeMs = null
                 ),
-                modelVersion = if (record.isMockResult) "DEV-MOCK (Saved Record)" else "Saved Record",
-                isMockResult = record.isMockResult
+                modelVersion = if (record.isMockResult) "DEV-MOCK (Saved Record)" else ModelConstants.MODEL_VERSION_LABEL,
+                isMockResult = record.isMockResult,
+                winningVotes = inferredVotes,
+                maxVotes = ModelConstants.MAX_OVO_VOTES,
+                confidenceTier = inferredTier
             )
 
             _scanFlowState.value = ScanFlowState.Ready(

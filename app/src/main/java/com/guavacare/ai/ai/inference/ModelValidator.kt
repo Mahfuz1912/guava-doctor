@@ -1,9 +1,9 @@
 package com.guavacare.ai.ai.inference
 
 import android.content.Context
+import com.guavacare.ai.ai.classifier.LinearSVMClassifier
 import com.guavacare.ai.ai.featureextractor.ModelFileStorage
 import com.guavacare.ai.core.constants.ModelConstants
-import org.json.JSONObject
 import java.util.Locale
 
 data class AssetCheckItem(
@@ -29,7 +29,8 @@ data class ModelHealthStatus(
 )
 
 /**
- * Inspects bundled assets and app-private imported model storage to verify integrity
+ * Inspects bundled assets (`guava_features_fp16.tflite`, `svm_ovo_weights.json`, `labels.json`)
+ * and executes the in-app classifier self-check (feature length == 1280, weights shape == 10 x 1280)
  * before allowing Production Mode inference.
  */
 class ModelValidator(
@@ -38,16 +39,9 @@ class ModelValidator(
 ) {
 
     fun inspect(): ModelHealthStatus {
-        val requiredClassifierPaths = listOf(
-            ModelConstants.CLASS_LABELS_ASSET_PATH,
-            ModelConstants.SCALER_MEAN_ASSET_PATH,
-            ModelConstants.SCALER_SCALE_ASSET_PATH,
-            ModelConstants.SVM_COEF_ASSET_PATH,
-            ModelConstants.SVM_INTERCEPT_ASSET_PATH
-        )
-
         val checks = mutableListOf<AssetCheckItem>()
         val missing = mutableListOf<String>()
+        var selfCheckError: String? = null
 
         val importedTflite = modelFileStorage.hasImportedModel()
         val bundledTflite = assetExists(ModelConstants.TFLITE_MODEL_ASSET_PATH)
@@ -75,7 +69,7 @@ class ModelValidator(
                 if (tfliteSizeBytes > 0L) "Bundled APK asset (${"%.2f".format(Locale.US, mb)} MB)"
                 else "Bundled APK asset"
             }
-            else -> "Missing — tap Import .tflite Model"
+            else -> "Missing — bundle guava_features_fp16.tflite"
         }
 
         checks += AssetCheckItem(
@@ -85,49 +79,81 @@ class ModelValidator(
                 importedTflite && tfliteHeaderValid -> "Verified on-device import ($tfliteSource)"
                 bundledTflite && tfliteHeaderValid -> "FP16 MobileNetV2 verified ($tfliteSource)"
                 tflitePresent && !tfliteHeaderValid -> "Invalid TFLite file header (expected TFL3)"
-                else -> "Missing — import .tflite in Settings or bundle in assets/models/"
+                else -> "Missing guava_features_fp16.tflite in assets/models/"
             }
         )
-        if (!tfliteValid) missing += ModelConstants.TFLITE_MODEL_ASSET_PATH
+        if (!tfliteValid) {
+            missing += ModelConstants.TFLITE_MODEL_ASSET_PATH
+            selfCheckError = "Feature extractor asset guava_features_fp16.tflite is missing or invalid."
+        }
 
-        var modelVersion = "Awaiting trained export"
-        var strategy = "ovr"
-        var labelsStatusReady = false
+        val labelsExists = assetExists(ModelConstants.LABELS_ASSET_PATH)
+        val weightsExists = assetExists(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH)
 
-        for (path in requiredClassifierPaths) {
-            val exists = assetExists(path)
-            if (!exists) {
-                missing += path
-                checks += AssetCheckItem(path = path, present = false, detail = "Missing exported parameter file")
-            } else if (path == ModelConstants.CLASS_LABELS_ASSET_PATH) {
-                val jsonText = readAssetText(path)
-                val meta = runCatching { JSONObject(jsonText) }.getOrNull()
-                val status = meta?.optString("status", "") ?: ""
-                labelsStatusReady = status.equals("READY", ignoreCase = true)
-                modelVersion = meta?.optString("model_version", "schema-v1 (unexported)") ?: "unknown"
-                strategy = meta?.optString("multiclass_strategy", "ovr") ?: "ovr"
-                checks += AssetCheckItem(
-                    path = path,
-                    present = labelsStatusReady,
-                    detail = if (labelsStatusReady) {
-                        "Ready (${strategy.uppercase()}, ${meta?.optJSONArray("classes")?.length() ?: 0} classes)"
-                    } else {
-                        "Placeholder metadata — trained classifier export incomplete"
-                    }
+        var classifierReady = false
+        if (!labelsExists) {
+            missing += ModelConstants.LABELS_ASSET_PATH
+            checks += AssetCheckItem(
+                path = ModelConstants.LABELS_ASSET_PATH,
+                present = false,
+                detail = "Missing labels.json"
+            )
+            selfCheckError = selfCheckError ?: "Missing classifier/labels.json."
+        }
+        if (!weightsExists) {
+            missing += ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH
+            checks += AssetCheckItem(
+                path = ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH,
+                present = false,
+                detail = "Missing svm_ovo_weights.json"
+            )
+            selfCheckError = selfCheckError ?: "Missing classifier/svm_ovo_weights.json."
+        }
+
+        if (labelsExists && weightsExists) {
+            try {
+                val labelsText = readAssetText(ModelConstants.LABELS_ASSET_PATH)
+                val weightsText = readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH)
+                val svm = LinearSVMClassifier.fromJson(
+                    weightsJson = weightsText,
+                    labelsJson = labelsText,
+                    enforceProductionContract = true
                 )
-                if (!labelsStatusReady) missing += "$path (status != READY)"
-            } else {
-                checks += AssetCheckItem(path = path, present = true, detail = "Trained weights verified")
+                classifierReady = true
+                checks += AssetCheckItem(
+                    path = ModelConstants.LABELS_ASSET_PATH,
+                    present = true,
+                    detail = "${svm.classes.size} classes verified in exact model order"
+                )
+                checks += AssetCheckItem(
+                    path = ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH,
+                    present = true,
+                    detail = "OvO Linear SVM verified (${svm.weights.size} x ${svm.featureDimension}, scaler folded)"
+                )
+            } catch (t: Throwable) {
+                classifierReady = false
+                val msg = t.message ?: "SVM weights self-check failed"
+                selfCheckError = selfCheckError ?: msg
+                missing += "${ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH} (self-check failed)"
+                checks += AssetCheckItem(
+                    path = ModelConstants.LABELS_ASSET_PATH,
+                    present = labelsExists,
+                    detail = "Labels present"
+                )
+                checks += AssetCheckItem(
+                    path = ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH,
+                    present = false,
+                    detail = "Self-check failed: $msg"
+                )
             }
         }
 
-        val classifierReady = missing.none { it.startsWith(ModelConstants.CLASSIFIER_DIR) } && labelsStatusReady
         val productionReady = tfliteValid && classifierReady
 
         return ModelHealthStatus(
             isProductionReady = productionReady,
-            modelVersion = modelVersion,
-            multiclassStrategy = strategy.uppercase(),
+            modelVersion = if (productionReady) ModelConstants.MODEL_VERSION_LABEL else "Invalid / Incomplete",
+            multiclassStrategy = "OVO",
             tflitePresent = tfliteValid,
             hasImportedTflite = importedTflite,
             tfliteSource = tfliteSource,
@@ -135,7 +161,8 @@ class ModelValidator(
             missingAssets = missing,
             checks = checks,
             tfliteSizeBytes = tfliteSizeBytes,
-            tfliteHeaderValid = tfliteHeaderValid
+            tfliteHeaderValid = tfliteHeaderValid,
+            runtimeError = selfCheckError
         )
     }
 

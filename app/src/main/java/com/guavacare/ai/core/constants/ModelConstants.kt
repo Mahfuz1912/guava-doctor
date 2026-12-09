@@ -1,19 +1,18 @@
 package com.guavacare.ai.core.constants
 
 object ModelConstants {
-    const val TFLITE_MODEL_ASSET_PATH = "models/feature_extractor_fp16.tflite"
+    const val TFLITE_MODEL_ASSET_PATH = "models/guava_features_fp16.tflite"
     const val CLASSIFIER_DIR = "classifier"
-    const val SCALER_MEAN_ASSET_PATH = "classifier/scaler_mean.json"
-    const val SCALER_SCALE_ASSET_PATH = "classifier/scaler_scale.json"
-    const val SVM_COEF_ASSET_PATH = "classifier/svm_coef.json"
-    const val SVM_INTERCEPT_ASSET_PATH = "classifier/svm_intercept.json"
-    const val CLASS_LABELS_ASSET_PATH = "classifier/class_labels.json"
+    const val SVM_OVO_WEIGHTS_ASSET_PATH = "classifier/svm_ovo_weights.json"
+    const val LABELS_ASSET_PATH = "classifier/labels.json"
     const val ADVISORY_ASSET_PATH = "advisory/advisory_content.json"
 
     const val INPUT_IMAGE_SIZE = 224
     const val INPUT_CHANNELS = 3
     const val FEATURE_DIMENSION = 1280
     const val NUM_CLASSES = 5
+    const val EXPECTED_SVM_PAIRS = 10
+    const val MAX_OVO_VOTES = NUM_CLASSES - 1
 
     // Image Quality Gate & Non-Leaf Detection defaults
     const val MIN_IMAGE_DIMENSION_PX = 224
@@ -26,14 +25,21 @@ object ModelConstants {
     const val MAX_CENTER_NON_BOTANICAL_RATIO = 0.25f
     const val MAX_CENTER_NEUTRAL_RATIO = 0.80f
 
-    // Uncertainty flag threshold on margin between top-1 and runner-up SVM score
+    // Low-confidence vote threshold (2 or fewer out of 4 OvO votes)
+    const val LOW_CONFIDENCE_MAX_VOTES = 2
+    const val MEDIUM_CONFIDENCE_VOTES = 3
+    const val HIGH_CONFIDENCE_VOTES = 4
+
+    // Legacy numeric margin constant preserved for benchmark schema compatibility
     const val LOW_MARGIN_WARNING_THRESHOLD = 0.35f
 
-    // Research reference metadata (explicitly labeled as reference benchmarks)
+    // Model & evaluation metadata (v2.0.0 leakage-controlled hybrid model)
+    const val MODEL_VERSION_LABEL = "v2.0.0"
     const val RESEARCH_TITLE =
         "An Explainable Lightweight Hybrid Framework for Real-Time Guava Leaf Health Assessment: Insights from Bangladesh"
-    const val REFERENCE_TEST_ACCURACY = "96.27%"
-    const val REFERENCE_FEATURE_EXTRACTOR_SIZE = "4.28 MB"
-    const val REFERENCE_TOTAL_MODEL_SIZE = "14.03 MB"
+    const val REFERENCE_TEST_ACCURACY = "94.6%"
+    const val REFERENCE_PARAMETER_COUNT = "~2.26M"
+    const val REFERENCE_FEATURE_EXTRACTOR_SIZE = "~4.4 MB"
+    const val REFERENCE_TOTAL_MODEL_SIZE = "~4.4 MB"
     const val REFERENCE_INFERENCE_TIME = "14.94 ms"
 }

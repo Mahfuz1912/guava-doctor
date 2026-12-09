@@ -339,6 +339,20 @@ interface AppStrings {
     val loginRequiredHistoryBody: String
     val loginRequiredInsightsTitle: String
     val loginRequiredInsightsBody: String
+    // v2.0.0 On-device model loading, vote confidence, model info & changelog
+    val modelLoadingBanner: String
+    val modelSelfCheckErrorTitle: String
+    val confidenceLabel: String
+    val confidenceHigh: String
+    val confidenceMedium: String
+    val confidenceLowRetake: String
+    val voteCountFormat: String
+    val modelInfoTitle: String
+    val modelInfoArchitecture: String
+    val modelInfoEvaluation: String
+    val modelInfoDisclaimer: String
+    val changelogTitle: String
+    val changelogV200: String
 }
 
 object BilingualStrings {

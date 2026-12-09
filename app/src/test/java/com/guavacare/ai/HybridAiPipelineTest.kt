@@ -1,8 +1,8 @@
 package com.guavacare.ai
 
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.ai.preprocessing.ImagePreprocessor
 import com.guavacare.ai.ai.preprocessing.ImageQualityValidator
 import com.guavacare.ai.domain.model.GuavaLeafClass
@@ -32,56 +32,150 @@ class HybridAiPipelineTest {
     }
 
     @Test
-    fun standardScalerMatchesSklearnAndHandlesZeroScale() {
-        val scaler = StandardScaler(
-            mean = floatArrayOf(2.0f, 5.0f, 10.0f),
-            scale = floatArrayOf(2.0f, 0.0f, 5.0f)
-        )
-        val result = scaler.transform(floatArrayOf(6.0f, 8.0f, 0.0f))
-        assertEquals(2.0f, result[0], 1e-5f)
-        assertEquals(3.0f, result[1], 1e-5f)
-        assertEquals(-2.0f, result[2], 1e-5f)
-    }
-
-    @Test
-    fun linearSvmOvrComputesExactDecisionScoresAndMargin() {
-        val classes = GuavaLeafClass.entries
-        val coef = Array(5) { row ->
-            FloatArray(3) { col -> if (row == 0 && col == 0) 2.0f else if (row == 1 && col == 1) 1.5f else 0.1f }
-        }
-        val intercept = floatArrayOf(0.5f, -0.2f, -1.0f, -1.0f, -1.0f)
-        val svm = LinearSVMClassifier(classes, coef, intercept, SvmMulticlassStrategy.OVR)
-
-        val pred = svm.predict(floatArrayOf(1.0f, 1.0f, 0.0f))
-        assertEquals(GuavaLeafClass.ANTHRACNOSE, pred.predictedClass)
-        assertEquals(2.6f, pred.decisionScore, 1e-4f)
-        assertEquals(1.4f, pred.allScores[GuavaLeafClass.HEALTHY]!!, 1e-4f)
-        assertEquals(1.2f, pred.marginToRunnerUp, 1e-4f)
-        assertNull(pred.calibratedConfidence)
-        assertFalse(pred.isLowMarginUncertain)
-    }
-
-    @Test
-    fun linearSvmOvoVotesAndTieBreakingSelectsWinningClass() {
+    fun linearSvmOvoComputesVotesSignAndConfidenceTiersWithoutProbabilities() {
         val classes = listOf(
             GuavaLeafClass.ANTHRACNOSE,
             GuavaLeafClass.HEALTHY,
-            GuavaLeafClass.NUTRIENT_STRESS
+            GuavaLeafClass.NUTRIENT_STRESS,
+            GuavaLeafClass.PEST_DAMAGE,
+            GuavaLeafClass.SOOTY_MOLD
         )
-        // 3 pairs: (0,1), (0,2), (1,2)
-        // Make class 1 (Healthy) beat class 0 (negative score on pair 0) and beat class 2 (positive score on pair 2)
-        val coef = arrayOf(
-            floatArrayOf(-1.0f, 0.0f),
-            floatArrayOf(0.5f, 0.0f),
-            floatArrayOf(1.0f, 0.0f)
+        val pairs = listOf(
+            0 to 1, 0 to 2, 0 to 3, 0 to 4,
+            1 to 2, 1 to 3, 1 to 4,
+            2 to 3, 2 to 4,
+            3 to 4
         )
-        val intercept = floatArrayOf(-1.0f, 0.0f, 1.0f)
-        val svm = LinearSVMClassifier(classes, coef, intercept, SvmMulticlassStrategy.OVO)
+        // Make class 1 (Healthy) win all 4 of its pairwise contests -> 4/4 votes -> HIGH confidence.
+        // Pair (0,1): score < 0 -> vote 1
+        // Pairs (1,2), (1,3), (1,4): score > 0 -> vote 1
+        val weights = Array(10) { FloatArray(2) { 0f } }
+        val bias = floatArrayOf(
+            -1.0f, // (0,1) -> 1
+            1.0f,  // (0,2) -> 0
+            1.0f,  // (0,3) -> 0
+            1.0f,  // (0,4) -> 0
+            1.0f,  // (1,2) -> 1
+            1.0f,  // (1,3) -> 1
+            1.0f,  // (1,4) -> 1
+            1.0f,  // (2,3) -> 2
+            1.0f,  // (2,4) -> 2
+            1.0f   // (3,4) -> 3
+        )
+        val svm = LinearSVMClassifier(
+            classes = classes,
+            pairs = pairs,
+            weights = weights,
+            bias = bias,
+            sign = 1,
+            featureDim = 2
+        )
 
-        val pred = svm.predict(floatArrayOf(1.0f, 0.0f))
+        val pred = svm.predict(floatArrayOf(0.5f, -0.5f))
         assertEquals(GuavaLeafClass.HEALTHY, pred.predictedClass)
+        assertEquals(1, pred.predictedIndex)
+        assertEquals(4, pred.winningVotes)
+        assertEquals(4, pred.maxVotes)
+        assertEquals(VoteConfidenceTier.HIGH, pred.confidenceTier)
         assertEquals(SvmMulticlassStrategy.OVO, pred.strategy)
-        assertTrue(pred.decisionScore > 2.0f)
+        assertNull(pred.calibratedConfidence)
+        assertFalse(pred.isLowMarginUncertain)
+
+        // Flip sign to -1: now class 4 (Sooty Mold) beats 0,1,2,3 except check exact flips:
+        // (0,1): +1 -> 0; (0,2): -1 -> 2; (0,3): -1 -> 3; (0,4): -1 -> 4;
+        // (1,2): -1 -> 2; (1,3): -1 -> 3; (1,4): -1 -> 4;
+        // (2,3): -1 -> 3; (2,4): -1 -> 4; (3,4): -1 -> 4 -> class 4 gets 4 votes.
+        val svmNegSign = LinearSVMClassifier(
+            classes = classes,
+            pairs = pairs,
+            weights = weights,
+            bias = bias,
+            sign = -1,
+            featureDim = 2
+        )
+        val predNeg = svmNegSign.predict(floatArrayOf(0.5f, -0.5f))
+        assertEquals(GuavaLeafClass.SOOTY_MOLD, predNeg.predictedClass)
+        assertEquals(4, predNeg.winningVotes)
+        assertEquals(VoteConfidenceTier.HIGH, predNeg.confidenceTier)
+    }
+
+    @Test
+    fun linearSvmOvoBreaksTiesDeterministicallyTowardLowestClassIndexAndMapsVoteTiers() {
+        val classes = listOf(
+            GuavaLeafClass.ANTHRACNOSE,
+            GuavaLeafClass.HEALTHY,
+            GuavaLeafClass.NUTRIENT_STRESS,
+            GuavaLeafClass.PEST_DAMAGE,
+            GuavaLeafClass.SOOTY_MOLD
+        )
+        val pairs = listOf(
+            0 to 1, 0 to 2, 0 to 3, 0 to 4,
+            1 to 2, 1 to 3, 1 to 4,
+            2 to 3, 2 to 4,
+            3 to 4
+        )
+        // Construct a 5-way cyclic tie where every class receives exactly 2 votes:
+        // 0 beats 1,2; loses to 3,4 -> 2 votes
+        // 1 beats 2,3; loses to 0,4 -> 2 votes
+        // 2 beats 3,4; loses to 0,1 -> 2 votes
+        // 3 beats 4,0; loses to 1,2 -> 2 votes
+        // 4 beats 0,1; loses to 2,3 -> 2 votes
+        val bias = floatArrayOf(
+            1.0f,  // (0,1) -> 0
+            1.0f,  // (0,2) -> 0
+            -1.0f, // (0,3) -> 3
+            -1.0f, // (0,4) -> 4
+            1.0f,  // (1,2) -> 1
+            1.0f,  // (1,3) -> 1
+            -1.0f, // (1,4) -> 4
+            1.0f,  // (2,3) -> 2
+            1.0f,  // (2,4) -> 2
+            1.0f   // (3,4) -> 3
+        )
+        val svm = LinearSVMClassifier(
+            classes = classes,
+            pairs = pairs,
+            weights = Array(10) { FloatArray(2) { 0f } },
+            bias = bias,
+            sign = 1,
+            featureDim = 2
+        )
+
+        val tiedPred = svm.predict(floatArrayOf(0f, 0f))
+        assertEquals(GuavaLeafClass.ANTHRACNOSE, tiedPred.predictedClass)
+        assertEquals(0, tiedPred.predictedIndex)
+        assertEquals(2, tiedPred.winningVotes)
+        assertEquals(VoteConfidenceTier.LOW, tiedPred.confidenceTier)
+        assertTrue(tiedPred.isLowMarginUncertain)
+
+        assertEquals(VoteConfidenceTier.HIGH, VoteConfidenceTier.fromVotes(4))
+        assertEquals(VoteConfidenceTier.MEDIUM, VoteConfidenceTier.fromVotes(3))
+        assertEquals(VoteConfidenceTier.LOW, VoteConfidenceTier.fromVotes(2))
+        assertEquals(VoteConfidenceTier.LOW, VoteConfidenceTier.fromVotes(1))
+    }
+
+    @Test
+    fun linearSvmSelfCheckRejectsWrongFeatureDimOrWeightRows() {
+        val svmWrongDim = LinearSVMClassifier(
+            classes = GuavaLeafClass.entries,
+            pairs = listOf(
+                0 to 1, 0 to 2, 0 to 3, 0 to 4,
+                1 to 2, 1 to 3, 1 to 4,
+                2 to 3, 2 to 4,
+                3 to 4
+            ),
+            weights = Array(10) { FloatArray(64) { 0f } },
+            bias = FloatArray(10) { 0f },
+            sign = 1,
+            featureDim = 64
+        )
+        var failed = false
+        try {
+            svmWrongDim.verifyProductionContract()
+        } catch (e: IllegalArgumentException) {
+            failed = e.message?.contains("1280") == true
+        }
+        assertTrue("Expected self-check to reject non-1280 feature_dim", failed)
     }
 
     @Test
@@ -102,9 +196,9 @@ class HybridAiPipelineTest {
     fun orchardInsightsCalculatorSummarizesRecordsAccurately() {
         val now = 1_700_000_000_000L
         val records = listOf(
-            ScanRecord(id = 1, imagePath = "/a.jpg", predictedClass = GuavaLeafClass.HEALTHY, decisionScore = 1.2f, inferenceTimeMs = 18, timestamp = now),
-            ScanRecord(id = 2, imagePath = "/b.jpg", predictedClass = GuavaLeafClass.ANTHRACNOSE, decisionScore = 1.5f, inferenceTimeMs = 20, timestamp = now),
-            ScanRecord(id = 3, imagePath = "/c.jpg", predictedClass = GuavaLeafClass.ANTHRACNOSE, decisionScore = 0.9f, inferenceTimeMs = 19, timestamp = now - 86_400_000L)
+            ScanRecord(id = 1, imagePath = "/a.jpg", predictedClass = GuavaLeafClass.HEALTHY, decisionScore = 4f, inferenceTimeMs = 18, timestamp = now),
+            ScanRecord(id = 2, imagePath = "/b.jpg", predictedClass = GuavaLeafClass.ANTHRACNOSE, decisionScore = 4f, inferenceTimeMs = 20, timestamp = now),
+            ScanRecord(id = 3, imagePath = "/c.jpg", predictedClass = GuavaLeafClass.ANTHRACNOSE, decisionScore = 3f, inferenceTimeMs = 19, timestamp = now - 86_400_000L)
         )
         val summary = OrchardInsightsCalculator().calculate(records, nowMillis = now)
         assertEquals(3, summary.totalScans)
@@ -113,5 +207,53 @@ class HybridAiPipelineTest {
         assertEquals(GuavaLeafClass.ANTHRACNOSE, summary.mostFrequentCondition)
         assertEquals(7, summary.weeklyActivity.size)
         assertEquals(2, summary.weeklyActivity.last().count)
+    }
+
+    @Test
+    fun bundledV200ModelAssetsExistPassSelfCheckAndLegacyFilesAreRemoved() {
+        val assetsRoot = listOf(
+            java.io.File("src/main/assets"),
+            java.io.File("app/src/main/assets")
+        ).first { it.exists() }
+
+        val tfliteFile = java.io.File(assetsRoot, "models/guava_features_fp16.tflite")
+        val weightsFile = java.io.File(assetsRoot, "classifier/svm_ovo_weights.json")
+        val labelsFile = java.io.File(assetsRoot, "classifier/labels.json")
+
+        assertTrue("Missing guava_features_fp16.tflite", tfliteFile.exists() && tfliteFile.length() > 4_000_000L)
+        assertTrue("Missing svm_ovo_weights.json", weightsFile.exists() && weightsFile.length() > 100_000L)
+        assertTrue("Missing labels.json", labelsFile.exists())
+
+        // Verify FlatBuffer TFL3 magic header at bytes 4..7
+        val header = ByteArray(8)
+        tfliteFile.inputStream().use { assertEquals(8, it.read(header)) }
+        assertEquals("TFL3", String(header, 4, 4, Charsets.US_ASCII))
+
+        // Verify legacy files are completely removed
+        listOf(
+            "models/feature_extractor_fp16.tflite",
+            "classifier/class_labels.json",
+            "classifier/scaler_mean.json",
+            "classifier/scaler_scale.json",
+            "classifier/svm_coef.json",
+            "classifier/svm_intercept.json"
+        ).forEach { legacyRelPath ->
+            assertFalse("Legacy asset should be deleted: $legacyRelPath", java.io.File(assetsRoot, legacyRelPath).exists())
+        }
+
+        val labelsText = labelsFile.readText()
+        val weightsText = weightsFile.readText()
+
+        assertTrue(labelsText.contains("\"Anthracnose\""))
+        assertTrue(labelsText.contains("\"Healthy\""))
+        assertTrue(labelsText.contains("\"Nutrient_Stress\""))
+        assertTrue(labelsText.contains("\"Pest_Damage\""))
+        assertTrue(labelsText.contains("\"Sooty_Mold\""))
+
+        assertTrue(weightsText.contains("\"feature_dim\": 1280") || weightsText.contains("\"feature_dim\":1280"))
+        assertTrue(weightsText.contains("\"pairs\""))
+        assertTrue(weightsText.contains("\"weights\""))
+        assertTrue(weightsText.contains("\"bias\""))
+        assertTrue(weightsText.contains("\"sign\""))
     }
 }

@@ -2,33 +2,53 @@ package com.guavacare.ai.ai.preprocessing
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import androidx.core.graphics.scale
 import com.guavacare.ai.core.constants.ModelConstants
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.min
 
 /**
- * Exact MobileNetV2 RGB preprocessing matching `tf.keras.applications.mobilenet_v2.preprocess_input`:
- * Resizes to 224 x 224 RGB and normalizes each pixel channel from [0, 255] to [-1.0, 1.0].
+ * Exact MobileNetV2 RGB preprocessing matching training:
+ * 1. If the photo is not square, center-crop to a square (`min(width, height)`).
+ * 2. Resize to 224 x 224 RGB with bilinear filtering.
+ * 3. Convert to float32 and normalize: `value = pixel / 127.5f - 1.0f` (range [-1.0, 1.0]).
+ *    No additional mean/std normalization.
+ * 4. Pack into a direct ByteBuffer with channels-last shape `[1, 224, 224, 3]`.
  */
 class ImagePreprocessor(
     private val inputSize: Int = ModelConstants.INPUT_IMAGE_SIZE
 ) {
+    fun centerCropToSquare(source: Bitmap): Bitmap {
+        val width = source.width
+        val height = source.height
+        if (width == height) return source
+        val side = min(width, height)
+        val xOffset = (width - side) / 2
+        val yOffset = (height - side) / 2
+        return Bitmap.createBitmap(source, xOffset, yOffset, side, side)
+    }
+
     fun resizeForModel(source: Bitmap): Bitmap {
         val argb = if (source.config != Bitmap.Config.ARGB_8888) {
             source.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             source
         }
-        return if (argb.width == inputSize && argb.height == inputSize) {
-            argb
-        } else {
-            val resized = argb.scale(inputSize, inputSize)
-            if (argb != source) {
-                argb.recycle()
-            }
-            resized
+
+        val square = centerCropToSquare(argb)
+        if (square != argb && argb != source) {
+            argb.recycle()
         }
+
+        if (square.width == inputSize && square.height == inputSize) {
+            return square
+        }
+
+        val resized = Bitmap.createScaledBitmap(square, inputSize, inputSize, true)
+        if (square != source && square != resized) {
+            square.recycle()
+        }
+        return resized
     }
 
     fun preprocessToByteBuffer(source: Bitmap): ByteBuffer {

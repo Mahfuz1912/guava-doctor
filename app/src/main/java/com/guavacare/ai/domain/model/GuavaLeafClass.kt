@@ -43,12 +43,14 @@ enum class GuavaLeafClass(
     }
 
     companion object {
-        fun fromLabel(label: String): GuavaLeafClass {
+        fun fromLabelStrict(label: String): GuavaLeafClass? {
             val normalized = label.trim().lowercase().replace("_", " ")
             return entries.firstOrNull {
                 it.canonicalName.lowercase() == normalized ||
                     it.name.lowercase().replace("_", " ") == normalized
-            } ?: HEALTHY
+            }
         }
+
+        fun fromLabel(label: String): GuavaLeafClass = fromLabelStrict(label) ?: HEALTHY
     }
 }

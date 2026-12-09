@@ -73,32 +73,61 @@ class GuavaCareRobolectricTest {
         val validator = ModelValidator(context)
         val health = validator.inspect()
         assertTrue("Expected real bundled classifier weights to be READY", health.classifierWeightsReady)
-        assertTrue("Expected bundled feature_extractor_fp16.tflite to be detected", health.tflitePresent)
+        assertTrue("Expected bundled guava_features_fp16.tflite to be detected", health.tflitePresent)
         assertTrue("Expected full Production Mode readiness with bundled .tflite + SVM weights", health.isProductionReady)
         assertEquals("OVO", health.multiclassStrategy)
+        assertTrue("Expected guava_features_fp16.tflite source", health.tfliteSource.contains("guava_features_fp16.tflite"))
 
-        val scaler = com.guavacare.ai.ai.classifier.StandardScaler.fromJson(
-            meanJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SCALER_MEAN_ASSET_PATH),
-            scaleJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SCALER_SCALE_ASSET_PATH)
-        )
         val svm = com.guavacare.ai.ai.classifier.LinearSVMClassifier.fromJson(
-            labelsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.CLASS_LABELS_ASSET_PATH),
-            coefJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SVM_COEF_ASSET_PATH),
-            interceptJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+            weightsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+            labelsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.LABELS_ASSET_PATH),
+            enforceProductionContract = true
         )
 
-        assertEquals(1280, scaler.featureDimension)
         assertEquals(1280, svm.featureDimension)
+        assertEquals(10, svm.weights.size)
         assertEquals(com.guavacare.ai.ai.classifier.SvmMulticlassStrategy.OVO, svm.strategy)
 
         val sampleFeatures = FloatArray(1280) { idx -> (idx % 17) * 0.05f }
-        val scaled = scaler.transform(sampleFeatures)
-        val prediction = svm.predict(scaled)
+        val prediction = svm.predict(sampleFeatures)
         assertEquals(5, prediction.allScores.size)
-        prediction.allScores.values.forEach { score ->
-            assertTrue("Expected finite SVM score, got $score", score.isFinite())
+        assertEquals(10, prediction.pairwiseScores.size)
+        assertTrue("Expected winningVotes in 1..4", prediction.winningVotes in 1..4)
+        assertEquals(4, prediction.maxVotes)
+        assertEquals(null, prediction.calibratedConfidence)
+        prediction.pairwiseScores.forEach { pair ->
+            assertTrue("Expected finite SVM score, got ${pair.rawScore}", pair.rawScore.isFinite())
         }
         assertTrue("Expected valid predicted class", prediction.predictedClass in GuavaLeafClass.entries)
+    }
+
+    @Test
+    fun imagePreprocessorCenterCropsNonSquareBitmapBeforeResizingTo224() {
+        val preprocessor = com.guavacare.ai.ai.preprocessing.ImagePreprocessor()
+        // 400x200 landscape bitmap: red outside the center 200x200 square, pure green inside it.
+        val wide = createPatternBitmap(400, 200) { x, _ ->
+            if (x in 100 until 300) Color.rgb(0, 255, 0) else Color.rgb(255, 0, 0)
+        }
+        val resized = preprocessor.resizeForModel(wide)
+        assertEquals(224, resized.width)
+        assertEquals(224, resized.height)
+
+        // All pixels in the center-cropped 224x224 image must be pure green (red borders cropped off).
+        val cornerPixel = resized.getPixel(4, 4)
+        val centerPixel = resized.getPixel(112, 112)
+        assertEquals(0, Color.red(cornerPixel))
+        assertEquals(255, Color.green(cornerPixel))
+        assertEquals(0, Color.red(centerPixel))
+        assertEquals(255, Color.green(centerPixel))
+
+        val buffer = preprocessor.preprocessToByteBuffer(wide)
+        assertEquals(1 * 224 * 224 * 3 * 4, buffer.capacity())
+        assertEquals(-1.0f, buffer.getFloat(0), 1e-5f) // R = 0 -> -1.0
+        assertEquals(1.0f, buffer.getFloat(4), 1e-5f)  // G = 255 -> +1.0
+        assertEquals(-1.0f, buffer.getFloat(8), 1e-5f) // B = 0 -> -1.0
+
+        resized.recycle()
+        wide.recycle()
     }
 
     @Test

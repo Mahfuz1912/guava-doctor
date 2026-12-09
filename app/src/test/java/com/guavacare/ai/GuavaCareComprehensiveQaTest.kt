@@ -16,8 +16,8 @@ import androidx.core.graphics.set
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.ai.explainability.ExplainabilityResult
 import com.guavacare.ai.ai.explainability.ExplanationMethodType
 import com.guavacare.ai.ai.explainability.HybridExplainabilityEngine
@@ -185,17 +185,15 @@ class GuavaCareComprehensiveQaTest {
                 floatArrayOf((x + y) * 0.1f, 0.5f, 0.2f, 1.0f)
             }
         }
-        val scaler = StandardScaler(
-            mean = floatArrayOf(0f, 0f, 0f, 0f),
-            scale = floatArrayOf(1f, 0f, 2f, 0.5f) // includes zero-scale edge case
-        )
         val svm = LinearSVMClassifier(
             classes = listOf(GuavaLeafClass.ANTHRACNOSE, GuavaLeafClass.HEALTHY),
-            coef = arrayOf(floatArrayOf(1.2f, 0.5f, -0.3f, 0.8f)),
-            intercept = floatArrayOf(0.1f),
-            strategy = SvmMulticlassStrategy.OVO
+            pairs = listOf(0 to 1),
+            weights = arrayOf(floatArrayOf(1.2f, 0.5f, -0.3f, 0.8f)),
+            bias = floatArrayOf(0.1f),
+            sign = 1,
+            featureDim = 4
         )
-        val camResult = engine.computeSvmWeightedFeatureMapCam(spatial, 0, scaler, svm)
+        val camResult = engine.computeSvmWeightedFeatureMapCam(spatial, 0, svm)
         assertEquals(ExplanationMethodType.SVM_WEIGHTED_FEATURE_MAP_CAM, camResult.method)
         assertEquals(224, camResult.heatmapBitmap.width)
         assertEquals(224, camResult.heatmapBitmap.height)
@@ -441,11 +439,11 @@ class GuavaCareComprehensiveQaTest {
                     preferences = UserPreferences(),
                     modelHealth = ModelHealthStatus(
                         isProductionReady = true,
-                        modelVersion = "1.0",
+                        modelVersion = "2.0.0",
                         multiclassStrategy = "OVO",
                         tflitePresent = true,
                         hasImportedTflite = false,
-                        tfliteSource = "assets/models/feature_extractor_fp16.tflite",
+                        tfliteSource = "assets/models/guava_features_fp16.tflite",
                         classifierWeightsReady = true,
                         missingAssets = emptyList(),
                         checks = emptyList(),
@@ -497,10 +495,14 @@ class GuavaCareComprehensiveQaTest {
                         prediction = PredictionResult(
                             imagePath = "/non/existent/temp.jpg",
                             predictedClass = GuavaLeafClass.ANTHRACNOSE,
-                            decisionScore = 1.4f,
+                            decisionScore = 4f,
+                            winningVotes = 4,
+                            maxVotes = 4,
+                            votesByClass = mapOf(GuavaLeafClass.ANTHRACNOSE to 4),
+                            confidenceTier = VoteConfidenceTier.HIGH,
                             calibratedConfidence = null,
-                            marginToRunnerUp = 0.8f,
-                            allScores = mapOf(GuavaLeafClass.ANTHRACNOSE to 1.4f),
+                            marginToRunnerUp = 1f,
+                            allScores = mapOf(GuavaLeafClass.ANTHRACNOSE to 4f),
                             strategy = SvmMulticlassStrategy.OVO,
                             isLowMarginUncertain = false,
                             qualityReport = ImageQualityReport(true, 256, 256, 90.0, 120.0, 0.7f, emptyList()),
@@ -512,7 +514,7 @@ class GuavaCareComprehensiveQaTest {
                                 generationTimeMs = 4L
                             ),
                             metrics = InferenceMetrics(4, 3, 12, 1, 4, 20, null),
-                            modelVersion = "1.0",
+                            modelVersion = "2.0.0",
                             isMockResult = false
                         ),
                         originalBitmap = leafBitmap
@@ -525,12 +527,20 @@ class GuavaCareComprehensiveQaTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("diagnosis_confidence_badge").assertIsDisplayed()
+        composeRule.onNodeWithText("High confidence", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("diagnosis_lazy_column")
             .performScrollToNode(hasTestTag("xai_mode_original"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("xai_mode_original").assertIsDisplayed()
         composeRule.onNodeWithTag("xai_mode_heatmap").assertIsDisplayed()
         composeRule.onNodeWithTag("xai_mode_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("diagnosis_lazy_column")
+            .performScrollToNode(hasTestTag("diagnosis_model_info_card"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("diagnosis_model_info_card").assertIsDisplayed()
+        composeRule.onNodeWithText(stringsEn.modelInfoTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(stringsEn.modelInfoDisclaimer).assertIsDisplayed()
         composeRule.onNodeWithTag("diagnosis_lazy_column")
             .performScrollToNode(hasTestTag("diagnosis_save_button"))
         composeRule.waitForIdle()

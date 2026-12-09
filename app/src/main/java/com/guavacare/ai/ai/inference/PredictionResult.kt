@@ -1,9 +1,10 @@
 package com.guavacare.ai.ai.inference
 
-import android.graphics.Bitmap
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.ai.explainability.ExplainabilityResult
 import com.guavacare.ai.ai.preprocessing.ImageQualityReport
+import com.guavacare.ai.core.constants.ModelConstants
 import com.guavacare.ai.domain.model.GuavaLeafClass
 
 data class InferenceMetrics(
@@ -29,7 +30,11 @@ data class PredictionResult(
     val explainability: ExplainabilityResult,
     val metrics: InferenceMetrics,
     val modelVersion: String,
-    val isMockResult: Boolean
+    val isMockResult: Boolean,
+    val winningVotes: Int = decisionScore.toInt().coerceIn(0, ModelConstants.MAX_OVO_VOTES),
+    val maxVotes: Int = ModelConstants.MAX_OVO_VOTES,
+    val votesByClass: Map<GuavaLeafClass, Int> = emptyMap(),
+    val confidenceTier: VoteConfidenceTier = VoteConfidenceTier.fromVotes(winningVotes)
 )
 
 sealed interface PredictionOutcome {

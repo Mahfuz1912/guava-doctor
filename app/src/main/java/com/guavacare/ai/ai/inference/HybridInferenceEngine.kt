@@ -6,8 +6,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.classifier.SvmMulticlassStrategy
+import com.guavacare.ai.ai.classifier.VoteConfidenceTier
 import com.guavacare.ai.ai.explainability.HybridExplainabilityEngine
 import com.guavacare.ai.ai.featureextractor.ModelFileStorage
 import com.guavacare.ai.ai.featureextractor.TFLiteFeatureExtractor
@@ -21,13 +21,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 /**
- * Reusable hybrid inference orchestrator executing:
- *   Image Quality Gate -> 224x224 [-1, 1] RGB Preprocessing ->
- *   MobileNetV2 FP16 TFLite (1280-D) -> StandardScaler -> Linear SVM ->
- *   SVM-Weighted CAM / Occlusion Attribution.
+ * Reusable on-device hybrid inference orchestrator executing:
+ *   Image Quality Gate -> Square Center-Crop + 224x224 RGB [-1, 1] Preprocessing ->
+ *   MobileNetV2 FP16 TFLite (`guava_features_fp16.tflite`, 1280-D float32) ->
+ *   Plain-Kotlin One-vs-One Linear SVM (`svm_ovo_weights.json`, scaler folded in, NO extra scaling) ->
+ *   Visual Attribution (Occlusion Sensitivity / SVM-Weighted CAM).
  *
- * Production Mode refuses to return a diagnosis if trained model assets are missing or invalid.
- * Development Mock Mode is strictly opt-in, isolated, and visibly flagged on every result.
+ * Runs 100% offline on-device. Performs a strict in-app self-check on load asserting
+ * feature length == 1280 and SVM weights shape == 10 x 1280.
  */
 class HybridInferenceEngine(
     private val context: Context,
@@ -36,12 +37,11 @@ class HybridInferenceEngine(
     private val explainabilityEngine: HybridExplainabilityEngine = HybridExplainabilityEngine(preprocessor),
     private val modelFileStorage: ModelFileStorage = ModelFileStorage(context),
     private val modelValidator: ModelValidator = ModelValidator(context, modelFileStorage),
-    private val occlusionGridSize: Int = 5
+    private val occlusionGridSize: Int = 4
 ) : AutoCloseable {
 
     private val loadLock = Any()
     private var featureExtractor: TFLiteFeatureExtractor? = null
-    private var standardScaler: StandardScaler? = null
     private var svmClassifier: LinearSVMClassifier? = null
     private var loadedModelVersion: String = "unloaded"
 
@@ -50,7 +50,7 @@ class HybridInferenceEngine(
         private set
 
     fun isPipelineLoadedInMemory(): Boolean =
-        featureExtractor != null && standardScaler != null && svmClassifier != null
+        featureExtractor != null && svmClassifier != null
 
     fun inspectModelHealth(): ModelHealthStatus =
         modelValidator.inspect().copy(isRuntimeWarm = isPipelineLoadedInMemory())
@@ -58,47 +58,42 @@ class HybridInferenceEngine(
     fun currentColdInitMs(): Long? = featureExtractor?.currentMetadata()?.coldInitTimeMs
 
     /**
-     * Verifies bundled/imported model assets and preloads LiteRT + StandardScaler + Linear SVM
-     * into memory so the UI can report live inference readiness.
+     * Verifies bundled/imported model assets, runs the in-app self-check (feature dim == 1280,
+     * SVM weights == 10 x 1280), and preloads the LiteRT interpreter + OvO Linear SVM once into memory.
      * Gracefully handles UnsatisfiedLinkError on JVM test hosts (e.g. Robolectric).
      */
     suspend fun preloadAndVerifyPipeline(): ModelHealthStatus = withContext(Dispatchers.Default) {
         val baseHealth = modelValidator.inspect()
         if (!baseHealth.isProductionReady) {
-            return@withContext baseHealth.copy(isRuntimeWarm = false, runtimeError = null)
+            return@withContext baseHealth.copy(isRuntimeWarm = false)
         }
         return@withContext try {
             ensureProductionPipelineLoaded(baseHealth.modelVersion)
             baseHealth.copy(isRuntimeWarm = true, runtimeError = null)
         } catch (t: Throwable) {
             if (isUnsatisfiedLinkCause(t)) {
-                // On JVM host unit tests without Android native .so libs, still verify SVM & scaler weights
+                // On JVM host unit tests without Android native .so libs, still verify SVM weights self-check
                 try {
-                    val scaler = StandardScaler.fromJson(
-                        meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-                        scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
-                    )
                     val svm = LinearSVMClassifier.fromJson(
-                        labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-                        coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-                        interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+                        weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+                        labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                        enforceProductionContract = true
                     )
-                    require(scaler.featureDimension == ModelConstants.FEATURE_DIMENSION)
-                    require(svm.featureDimension == ModelConstants.FEATURE_DIMENSION)
+                    svm.verifyProductionContract()
                     baseHealth.copy(isRuntimeWarm = false, runtimeError = null)
                 } catch (weightErr: Throwable) {
                     baseHealth.copy(
                         isProductionReady = false,
                         classifierWeightsReady = false,
                         isRuntimeWarm = false,
-                        runtimeError = weightErr.message ?: "Failed to parse classifier weights"
+                        runtimeError = weightErr.message ?: "SVM weights self-check failed"
                     )
                 }
             } else {
                 baseHealth.copy(
                     isProductionReady = false,
                     isRuntimeWarm = false,
-                    runtimeError = t.message ?: "Failed to initialize inference pipeline"
+                    runtimeError = t.message ?: "Failed to initialize on-device model"
                 )
             }
         }
@@ -134,8 +129,7 @@ class HybridInferenceEngine(
         }
 
     /**
-     * Regenerates a genuine model-based explanation (Path A SVM-Weighted Feature-Map CAM, or
-     * Path B Hybrid Occlusion fallback if single-output) for a previously saved scan whose
+     * Regenerates a genuine model-based explanation for a previously saved scan whose
      * original heatmap PNG was not persisted. Returns null if trained model assets or native
      * LiteRT runtime are unavailable so the caller can fall back honestly.
      */
@@ -148,7 +142,6 @@ class HybridInferenceEngine(
             if (!health.isProductionReady) return@runCatching null
             ensureProductionPipelineLoaded(health.modelVersion)
             val extractor = requireNotNull(featureExtractor)
-            val scaler = requireNotNull(standardScaler)
             val svm = requireNotNull(svmClassifier)
 
             val inputBuffer = preprocessor.preprocessToByteBuffer(bitmap)
@@ -160,19 +153,15 @@ class HybridInferenceEngine(
                 explainabilityEngine.computeSvmWeightedFeatureMapCam(
                     spatialMap = spatialMap,
                     predictedClassIndex = classIndex,
-                    scaler = scaler,
                     svm = svm
                 )
             } else {
-                val scaled = scaler.transform(extraction.featureVector)
-                val pred = svm.predict(scaled)
-                val baselineScore = pred.allScores[targetClass] ?: pred.decisionScore
+                val baselineMargin = svm.classSignedMarginSum(extraction.featureVector, classIndex)
                 explainabilityEngine.computeHybridOcclusionSensitivity(
                     sourceBitmap = bitmap,
                     baselinePredictedClassIndex = classIndex,
-                    baselineDecisionScore = baselineScore,
+                    baselineMarginSum = baselineMargin,
                     extractor = extractor,
-                    scaler = scaler,
                     svm = svm,
                     gridSize = occlusionGridSize
                 )
@@ -219,7 +208,6 @@ class HybridInferenceEngine(
 
             ensureProductionPipelineLoaded(health.modelVersion)
             val extractor = requireNotNull(featureExtractor)
-            val scaler = requireNotNull(standardScaler)
             val svm = requireNotNull(svmClassifier)
 
             onStageChanged("inference")
@@ -230,8 +218,8 @@ class HybridInferenceEngine(
             val extraction = extractor.extractFeatures(inputBuffer, includeSpatialMap = true)
 
             val svmStart = SystemClock.elapsedRealtime()
-            val scaledFeatures = scaler.transform(extraction.featureVector)
-            val svmPred = svm.predict(scaledFeatures)
+            // Direct OvO Linear SVM prediction on raw 1280-D features (scaler already folded in)
+            val svmPred = svm.predict(extraction.featureVector)
             val svmMs = SystemClock.elapsedRealtime() - svmStart
 
             onStageChanged("explainability")
@@ -240,16 +228,15 @@ class HybridInferenceEngine(
                 explainabilityEngine.computeSvmWeightedFeatureMapCam(
                     spatialMap = spatialMap,
                     predictedClassIndex = svmPred.predictedIndex,
-                    scaler = scaler,
                     svm = svm
                 )
             } else {
+                val baselineMargin = svm.classSignedMarginSum(extraction.featureVector, svmPred.predictedIndex)
                 explainabilityEngine.computeHybridOcclusionSensitivity(
                     sourceBitmap = bitmap,
                     baselinePredictedClassIndex = svmPred.predictedIndex,
-                    baselineDecisionScore = svmPred.decisionScore,
+                    baselineMarginSum = baselineMargin,
                     extractor = extractor,
-                    scaler = scaler,
                     svm = svm,
                     gridSize = occlusionGridSize
                 )
@@ -263,7 +250,7 @@ class HybridInferenceEngine(
                     imagePath = imagePath,
                     predictedClass = svmPred.predictedClass,
                     decisionScore = svmPred.decisionScore,
-                    calibratedConfidence = svmPred.calibratedConfidence,
+                    calibratedConfidence = null,
                     marginToRunnerUp = svmPred.marginToRunnerUp,
                     allScores = svmPred.allScores,
                     strategy = svmPred.strategy,
@@ -280,7 +267,11 @@ class HybridInferenceEngine(
                         coldInitTimeMs = extractor.currentMetadata()?.coldInitTimeMs
                     ),
                     modelVersion = loadedModelVersion,
-                    isMockResult = false
+                    isMockResult = false,
+                    winningVotes = svmPred.winningVotes,
+                    maxVotes = svmPred.maxVotes,
+                    votesByClass = svmPred.votesByClass,
+                    confidenceTier = svmPred.confidenceTier
                 )
             )
         } catch (t: Throwable) {
@@ -292,34 +283,30 @@ class HybridInferenceEngine(
     }
 
     private fun ensureProductionPipelineLoaded(version: String) {
-        if (featureExtractor != null && standardScaler != null && svmClassifier != null) return
+        if (featureExtractor != null && svmClassifier != null) return
         synchronized(loadLock) {
-            if (featureExtractor != null && standardScaler != null && svmClassifier != null) return
+            if (featureExtractor != null && svmClassifier != null) return
             val extractor = TFLiteFeatureExtractor(
                 context = context,
                 modelFileStorage = modelFileStorage
             )
-            extractor.ensureInitialized()
-
-            val scaler = StandardScaler.fromJson(
-                meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-                scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
-            )
-            val svm = LinearSVMClassifier.fromJson(
-                labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-                coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-                interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
-            )
-
-            require(scaler.featureDimension == ModelConstants.FEATURE_DIMENSION) {
-                "Scaler feature dim (${scaler.featureDimension}) does not match MobileNetV2 (${ModelConstants.FEATURE_DIMENSION})."
+            val meta = extractor.ensureInitialized()
+            val tfliteFeatureDim = meta.outputFeatureShape.lastOrNull() ?: -1
+            require(tfliteFeatureDim == ModelConstants.FEATURE_DIMENSION) {
+                "Self-check failed: TFLite output feature length is $tfliteFeatureDim, expected ${ModelConstants.FEATURE_DIMENSION}."
             }
-            require(svm.featureDimension == ModelConstants.FEATURE_DIMENSION) {
-                "SVM feature dim (${svm.featureDimension}) does not match MobileNetV2 (${ModelConstants.FEATURE_DIMENSION})."
+
+            val svm = LinearSVMClassifier.fromJson(
+                weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+                labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                enforceProductionContract = true
+            )
+            svm.verifyProductionContract()
+            require(svm.featureDimension == tfliteFeatureDim) {
+                "Self-check failed: SVM feature dimension (${svm.featureDimension}) != TFLite output ($tfliteFeatureDim)."
             }
 
             featureExtractor = extractor
-            standardScaler = scaler
             svmClassifier = svm
             loadedModelVersion = version
         }
@@ -327,8 +314,7 @@ class HybridInferenceEngine(
 
     /**
      * Strictly isolated Development Mock pipeline for testing end-to-end UI, explainability overlays,
-     * Room history, and Insights before trained model assets are bundled.
-     * Uses deterministic color-statistics heuristics on the input image and marks `isMockResult = true`.
+     * Room history, and Insights when trained model assets are absent.
      */
     private fun runIsolatedDevMockPipeline(
         bitmap: Bitmap,
@@ -365,17 +351,19 @@ class HybridInferenceEngine(
             }
         }
         val n = max(1, pixels.size).toFloat()
-        val scores = linkedMapOf(
+        val rawScores = linkedMapOf(
             GuavaLeafClass.ANTHRACNOSE to (-0.65f + (brownPx / n) * 4.2f),
             GuavaLeafClass.HEALTHY to (-0.30f + (greenPx / n) * 2.4f - (brownPx / n) * 2.0f - (darkPx / n) * 1.6f),
             GuavaLeafClass.NUTRIENT_STRESS to (-0.55f + (yellowPx / n) * 3.8f),
             GuavaLeafClass.PEST_DAMAGE to (-0.70f + (brightHolePx / n) * 2.6f + (brownPx / n) * 1.1f),
             GuavaLeafClass.SOOTY_MOLD to (-0.60f + (darkPx / n) * 3.6f)
         )
-        val sorted = scores.entries.sortedByDescending { it.value }
+        val sorted = rawScores.entries.sortedByDescending { it.value }
         val top = sorted[0]
-        val runnerUp = sorted[1]
-        val margin = top.value - runnerUp.value
+        val mockVotes = linkedMapOf<GuavaLeafClass, Int>()
+        sorted.forEachIndexed { idx, entry ->
+            mockVotes[entry.key] = (4 - idx).coerceAtLeast(0)
+        }
         val scoreMs = SystemClock.elapsedRealtime() - scoreStart
 
         onStageChanged("explainability")
@@ -387,12 +375,12 @@ class HybridInferenceEngine(
             PredictionResult(
                 imagePath = imagePath,
                 predictedClass = top.key,
-                decisionScore = top.value,
+                decisionScore = 3f,
                 calibratedConfidence = null,
-                marginToRunnerUp = margin,
-                allScores = scores,
-                strategy = SvmMulticlassStrategy.OVR,
-                isLowMarginUncertain = margin < ModelConstants.LOW_MARGIN_WARNING_THRESHOLD,
+                marginToRunnerUp = 1f,
+                allScores = mockVotes.mapValues { it.value.toFloat() },
+                strategy = SvmMulticlassStrategy.OVO,
+                isLowMarginUncertain = false,
                 qualityReport = qualityReport,
                 explainability = explainability,
                 metrics = InferenceMetrics(
@@ -405,7 +393,11 @@ class HybridInferenceEngine(
                     coldInitTimeMs = null
                 ),
                 modelVersion = "DEV-MOCK (No Trained Weights Loaded)",
-                isMockResult = true
+                isMockResult = true,
+                winningVotes = 3,
+                maxVotes = ModelConstants.MAX_OVO_VOTES,
+                votesByClass = mockVotes,
+                confidenceTier = VoteConfidenceTier.MEDIUM
             )
         )
     }
@@ -414,7 +406,6 @@ class HybridInferenceEngine(
         synchronized(loadLock) {
             featureExtractor?.close()
             featureExtractor = null
-            standardScaler = null
             svmClassifier = null
         }
     }

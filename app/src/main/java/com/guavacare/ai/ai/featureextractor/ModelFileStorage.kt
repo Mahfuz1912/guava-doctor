@@ -14,17 +14,21 @@ data class TFLiteImportSummary(
 )
 
 /**
- * Manages app-private storage for a user-imported MobileNetV2 FP16 `.tflite` model
+ * Manages app-private storage for an optional user-imported MobileNetV2 FP16 `.tflite` model
  * imported via Android's zero-permission Storage Access Framework (`OpenDocument`).
  *
- * This lets researchers and developers load `feature_extractor_fp16.tflite` directly
- * on device even when platform upload limits prevent bundling the binary at build time.
+ * Uses `guava_features_fp16.tflite` and automatically purges any legacy `feature_extractor_fp16.tflite`
+ * file from earlier app versions so old and new model binaries are never mixed.
  */
 class ModelFileStorage(private val context: Context) {
 
     private val modelsDir: File
         get() = File(context.filesDir, "models").apply {
             if (!exists()) mkdirs()
+            val legacyFile = File(this, LEGACY_MODEL_FILE_NAME)
+            if (legacyFile.exists()) {
+                legacyFile.delete()
+            }
         }
 
     fun importedModelFile(): File = File(modelsDir, MODEL_FILE_NAME)
@@ -101,7 +105,8 @@ class ModelFileStorage(private val context: Context) {
     }
 
     companion object {
-        const val MODEL_FILE_NAME = "feature_extractor_fp16.tflite"
+        const val MODEL_FILE_NAME = "guava_features_fp16.tflite"
+        private const val LEGACY_MODEL_FILE_NAME = "feature_extractor_fp16.tflite"
         private const val MIN_MODEL_BYTES = 1024L
         private const val MAX_MODEL_BYTES = 128L * 1024L * 1024L
 

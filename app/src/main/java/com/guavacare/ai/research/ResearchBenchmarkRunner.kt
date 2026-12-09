@@ -9,7 +9,6 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
-import com.guavacare.ai.ai.classifier.StandardScaler
 import com.guavacare.ai.ai.explainability.HybridExplainabilityEngine
 import com.guavacare.ai.ai.featureextractor.ModelFileStorage
 import com.guavacare.ai.ai.featureextractor.TFLiteFeatureExtractor
@@ -29,7 +28,7 @@ import java.util.UUID
 /**
  * Isolated on-device research benchmarking and Colab-vs-Android prediction-equivalence runner.
  *
- * Uses the exact bundled FP16 MobileNetV2 TFLite model, StandardScaler JSON, Linear SVM JSON,
+ * Uses the exact bundled FP16 MobileNetV2 TFLite model, folded-scaler OvO Linear SVM JSON,
  * ImagePreprocessor, ImageQualityValidator, and HybridExplainabilityEngine without modifying
  * any trained weights, preprocessing math, timing boundaries, or normal app inference behavior.
  */
@@ -113,32 +112,25 @@ class ResearchBenchmarkRunner(
             val tensorMeta = extractor.ensureInitialized()
             val tTfliteDone = System.nanoTime()
 
-            val scaler = StandardScaler.fromJson(
-                meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-                scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
-            )
-            val tScalerDone = System.nanoTime()
-
             val svm = LinearSVMClassifier.fromJson(
-                labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-                coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-                interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+                weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+                labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                enforceProductionContract = true
             )
             val tSvmDone = System.nanoTime()
 
             val coldInit = ColdInitMetrics(
                 tfliteInterpreterInitMs = nanosToMs(tTfliteDone - tInitStart),
-                scalerLoadMs = nanosToMs(tScalerDone - tTfliteDone),
-                svmLoadMs = nanosToMs(tSvmDone - tScalerDone),
+                scalerLoadMs = 0.0,
+                svmLoadMs = nanosToMs(tSvmDone - tTfliteDone),
                 totalColdInitMs = nanosToMs(tSvmDone - tInitStart)
             )
             logStep(
                 String.format(
                     Locale.US,
-                    "Cold init complete: total=%.2f ms (TFLite=%.2f, Scaler=%.2f, SVM=%.2f)",
+                    "Cold init complete: total=%.2f ms (TFLite=%.2f, SVM(folded)=%.2f)",
                     coldInit.totalColdInitMs,
                     coldInit.tfliteInterpreterInitMs,
-                    coldInit.scalerLoadMs,
                     coldInit.svmLoadMs
                 )
             )
@@ -151,7 +143,6 @@ class ResearchBenchmarkRunner(
                     runIndex = -w,
                     fixedBitmap = fixedBitmap,
                     extractor = extractor,
-                    scaler = scaler,
                     svm = svm
                 )
             }
@@ -166,7 +157,6 @@ class ResearchBenchmarkRunner(
                     runIndex = i,
                     fixedBitmap = fixedBitmap,
                     extractor = extractor,
-                    scaler = scaler,
                     svm = svm
                 )
             }
@@ -301,7 +291,7 @@ class ResearchBenchmarkRunner(
             modelFileStorage = modelFileStorage
         )
         try {
-            onProgress(BenchmarkProgress("Initializing LiteRT + Scaler + SVM...", 0, totalSteps))
+            onProgress(BenchmarkProgress("Initializing LiteRT + OvO Linear SVM...", 0, totalSteps))
             val tensorMeta = try {
                 extractor.ensureInitialized()
             } catch (t: Throwable) {
@@ -312,19 +302,11 @@ class ResearchBenchmarkRunner(
                 "LiteRT ready: pooledIdx=${tensorMeta.pooledOutputIndex} ${tensorMeta.outputFeatureShape.contentToString()}, " +
                     "spatialIdx=${tensorMeta.spatialOutputIndex} ${tensorMeta.spatialMapShape?.contentToString() ?: "NONE"}"
             )
-            val scaler = try {
-                StandardScaler.fromJson(
-                    meanJson = modelValidator.readAssetText(ModelConstants.SCALER_MEAN_ASSET_PATH),
-                    scaleJson = modelValidator.readAssetText(ModelConstants.SCALER_SCALE_ASSET_PATH)
-                )
-            } catch (t: Throwable) {
-                failStage("model_init", "StandardScaler JSON", t)
-            }
             val svm = try {
                 LinearSVMClassifier.fromJson(
-                    labelsJson = modelValidator.readAssetText(ModelConstants.CLASS_LABELS_ASSET_PATH),
-                    coefJson = modelValidator.readAssetText(ModelConstants.SVM_COEF_ASSET_PATH),
-                    interceptJson = modelValidator.readAssetText(ModelConstants.SVM_INTERCEPT_ASSET_PATH)
+                    weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
+                    labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                    enforceProductionContract = true
                 )
             } catch (t: Throwable) {
                 failStage("model_init", "Linear SVM JSON", t)
@@ -350,7 +332,6 @@ class ResearchBenchmarkRunner(
                     results += evaluateEquivalenceSample(
                         loaded = loaded,
                         extractor = extractor,
-                        scaler = scaler,
                         svm = svm,
                         diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
                         logStage = ::logStage,
@@ -375,7 +356,6 @@ class ResearchBenchmarkRunner(
                 results += evaluateEquivalenceSample(
                     loaded = loaded,
                     extractor = extractor,
-                    scaler = scaler,
                     svm = svm,
                     diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
                     logStage = ::logStage,
@@ -435,7 +415,6 @@ class ResearchBenchmarkRunner(
         runIndex: Int,
         fixedBitmap: Bitmap,
         extractor: TFLiteFeatureExtractor,
-        scaler: StandardScaler,
         svm: LinearSVMClassifier
     ): BenchmarkRunSample {
         val t0 = System.nanoTime()
@@ -448,10 +427,10 @@ class ResearchBenchmarkRunner(
         val extraction = extractor.extractFeatures(inputBuffer, includeSpatialMap = true)
         val t3 = System.nanoTime()
 
-        val scaledFeatures = scaler.transform(extraction.featureVector)
-        val t4 = System.nanoTime()
+        // Scaler is folded directly into svm_ovo_weights.json; zero extra scaling step
+        val t4 = t3
 
-        val svmPrediction = svm.predict(scaledFeatures)
+        val svmPrediction = svm.predict(extraction.featureVector)
         val t5 = System.nanoTime()
 
         val spatialMap = extraction.spatialFeatureMap
@@ -459,18 +438,17 @@ class ResearchBenchmarkRunner(
             explainabilityEngine.computeSvmWeightedFeatureMapCam(
                 spatialMap = spatialMap,
                 predictedClassIndex = svmPrediction.predictedIndex,
-                scaler = scaler,
                 svm = svm
             )
         } else {
+            val baselineMargin = svm.classSignedMarginSum(extraction.featureVector, svmPrediction.predictedIndex)
             explainabilityEngine.computeHybridOcclusionSensitivity(
                 sourceBitmap = fixedBitmap,
                 baselinePredictedClassIndex = svmPrediction.predictedIndex,
-                baselineDecisionScore = svmPrediction.decisionScore,
+                baselineMarginSum = baselineMargin,
                 extractor = extractor,
-                scaler = scaler,
                 svm = svm,
-                gridSize = 5
+                gridSize = 4
             )
         }
         val t6 = System.nanoTime()
@@ -500,7 +478,6 @@ class ResearchBenchmarkRunner(
     private fun evaluateEquivalenceSample(
         loaded: LoadedBenchmarkImage,
         extractor: TFLiteFeatureExtractor,
-        scaler: StandardScaler,
         svm: LinearSVMClassifier,
         diagnosticIncludeSpatialMap: Boolean,
         logStage: (String, String) -> Unit,
@@ -530,8 +507,6 @@ class ResearchBenchmarkRunner(
 
             val tStart = System.nanoTime()
             val extraction = try {
-                // Uses dynamically detected pooledOutputIndex via runForMultipleInputsOutputs.
-                // When diagnosticIncludeSpatialMap=true, fetches both outputs and discards the spatial map.
                 extractor.extractFeatures(inputBuffer, includeSpatialMap = diagnosticIncludeSpatialMap)
             } catch (t: Throwable) {
                 failStage("tensor_execution", label, t)
@@ -549,22 +524,9 @@ class ResearchBenchmarkRunner(
                 failStage("tensor_execution", label, IllegalStateException("Extracted feature vector contains non-finite values."))
             }
 
-            val scaled = try {
-                scaler.transform(extraction.featureVector)
-            } catch (t: Throwable) {
-                failStage("feature_scaling", label, t)
-            }
-            if (scaled.size != ModelConstants.FEATURE_DIMENSION || !scaled.all { it.isFinite() }) {
-                failStage(
-                    "feature_scaling",
-                    label,
-                    IllegalStateException("Standardized feature vector must have ${ModelConstants.FEATURE_DIMENSION} finite values.")
-                )
-            }
-
             val (pairwise, prediction) = try {
-                val p = svm.computePairwiseScores(scaled)
-                val pred = svm.predict(scaled)
+                val p = svm.computePairwiseScores(extraction.featureVector)
+                val pred = svm.predict(extraction.featureVector)
                 p to pred
             } catch (t: Throwable) {
                 failStage("svm_prediction", label, t)
@@ -589,8 +551,8 @@ class ResearchBenchmarkRunner(
             logStage(
                 "svm_prediction",
                 "'$label' -> ${prediction.predictedClass.canonicalName} " +
-                    "(score=${String.format(Locale.US, "%.4f", prediction.decisionScore)}, " +
-                    "margin=${String.format(Locale.US, "%.4f", prediction.marginToRunnerUp)}, " +
+                    "(votes=${prediction.winningVotes}/${prediction.maxVotes}, " +
+                    "tier=${prediction.confidenceTier}, " +
                     "feats=${extraction.featureVector.size}, pairs=${pairwise.size}, " +
                     "spatialMode=$diagnosticIncludeSpatialMap)"
             )
@@ -615,7 +577,7 @@ class ResearchBenchmarkRunner(
                 qualityMeanLuminance = quality.meanLuminance,
                 qualityFoliageRatio = quality.foliageRatio,
                 featureVector = extraction.featureVector,
-                standardizedFeatures = scaled,
+                standardizedFeatures = extraction.featureVector,
                 pairwiseScores = pairwise,
                 aggregatedClassScores = prediction.allScores,
                 inferenceOnlyMs = nanosToMs(tEnd - tStart)
