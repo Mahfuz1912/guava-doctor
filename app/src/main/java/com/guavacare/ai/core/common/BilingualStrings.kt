@@ -339,7 +339,7 @@ interface AppStrings {
     val loginRequiredHistoryBody: String
     val loginRequiredInsightsTitle: String
     val loginRequiredInsightsBody: String
-    // v2.0.0 On-device model loading, vote confidence, model info & changelog
+    // v2.0.0 - v4.1 On-device model loading, confidence, Not sure option, model info & changelog
     val modelLoadingBanner: String
     val modelSelfCheckErrorTitle: String
     val confidenceLabel: String
@@ -347,11 +347,19 @@ interface AppStrings {
     val confidenceMedium: String
     val confidenceLowRetake: String
     val voteCountFormat: String
+    val notSureTitle: String
+    val notSureSubtitle: String
+    val notSureTipOneLeaf: String
+    val notSureTipFillsFrame: String
+    val notSureTipGoodDaylight: String
+    val notSureTipNoHandOrOtherLeaves: String
+    val closestMatchFormat: String
     val modelInfoTitle: String
     val modelInfoArchitecture: String
     val modelInfoEvaluation: String
     val modelInfoDisclaimer: String
     val changelogTitle: String
+    val changelogV41: String
     val changelogV200: String
 }
 

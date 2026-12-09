@@ -34,7 +34,10 @@ data class PredictionResult(
     val winningVotes: Int = decisionScore.toInt().coerceIn(0, ModelConstants.MAX_OVO_VOTES),
     val maxVotes: Int = ModelConstants.MAX_OVO_VOTES,
     val votesByClass: Map<GuavaLeafClass, Int> = emptyMap(),
-    val confidenceTier: VoteConfidenceTier = VoteConfidenceTier.fromVotes(winningVotes)
+    val confidenceTier: VoteConfidenceTier = VoteConfidenceTier.fromVotes(winningVotes),
+    val isRejected: Boolean = false,
+    val rejectThreshold: Float? = null,
+    val classProbabilities: Map<GuavaLeafClass, Float> = emptyMap()
 )
 
 sealed interface PredictionOutcome {

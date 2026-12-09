@@ -68,6 +68,7 @@ import com.guavacare.ai.presentation.theme.JetBrainsMonoFamily
 import com.guavacare.ai.research.BenchmarkDiagnosticEvent
 import com.guavacare.ai.research.BenchmarkProgress
 import com.guavacare.ai.research.DeviceRuntimeInfo
+import com.guavacare.ai.research.ModelSelfTestReport
 import com.guavacare.ai.research.ResearchBenchmarkExporter
 import com.guavacare.ai.research.SafeEquivalenceDisplayModel
 import com.guavacare.ai.research.SafeLatencyDisplayModel
@@ -119,6 +120,7 @@ fun ResearchBenchmarkScreen(
     val activeBanner: String? = uiState.completionBannerMessage
     val latencyDisplay: SafeLatencyDisplayModel? = uiState.latencyDisplayModel
     val equivalenceDisplay: SafeEquivalenceDisplayModel? = uiState.equivalenceDisplayModel
+    val selfTestReport: ModelSelfTestReport? = uiState.selfTestReport
     val isRunning = uiState.isRunning
 
     Box(
@@ -301,6 +303,35 @@ fun ResearchBenchmarkScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Section 0: Model v4.1 8-Image Self-Test
+            item(key = "self_test_controls") {
+                BenchmarkCard(title = "0. Model v4.1 Self-Test (8 Bundled Images)") {
+                    Text(
+                        text = "Runs all 8 test_images/ through guava_convmap_fp16.tflite -> mean(A) -> OvO SVM -> calibrated confidence (app_config.json + class_weights.json) and verifies exact prediction, confidence within ±0.02, and rejection flag against test_vectors.json.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { resolvedViewModel.startModelSelfTest() },
+                        enabled = !isRunning,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("run_model_selftest_button")
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Run 8-Image Model Self-Test")
+                    }
+                }
+            }
+
+            if (selfTestReport != null) {
+                item(key = "self_test_results") {
+                    ModelSelfTestResultsCard(report = selfTestReport)
                 }
             }
 
@@ -663,6 +694,62 @@ internal fun EquivalenceResultsCard(
                 val shaSegment = if (sample.sha256Short.isNotBlank()) " | SHA-256: ${sample.sha256Short}…" else ""
                 Text(
                     text = "Pred: ${sample.predictedClassName} | Score: ${sample.decisionScoreFormatted} | Margin: ${sample.marginFormatted} | ${sample.featureCount}-D feats + ${sample.pairwiseCount} pairwise OvO scores$shaSegment",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ModelSelfTestResultsCard(
+    report: ModelSelfTestReport,
+    modifier: Modifier = Modifier
+) {
+    val overallTag = if (report.allPassed) "PASS" else "FAIL"
+    BenchmarkCard(
+        title = "Model Self-Test: $overallTag (${report.passedCount}/${report.totalCount})",
+        modifier = modifier.testTag("model_selftest_results_card")
+    ) {
+        MonoMetricRow(
+            "Config (app_config.json)",
+            String.format(Locale.US, "T=%.4f | reject<%.4f", report.temperature, report.rejectThreshold)
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        report.items.forEachIndexed { idx, item ->
+            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${idx + 1}. ${item.imageName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (item.passed) "PASS" else "FAIL",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        fontWeight = FontWeight.Bold,
+                        color = if (item.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Pred: %s (exp %s) | Conf: %.4f (exp %.4f, Δ=%.4f) | Rej: %s (exp %s)",
+                        item.actualPred,
+                        item.expectedPred,
+                        item.actualConfidence,
+                        item.expectedConfidence,
+                        item.confidenceDelta,
+                        item.actualRejected,
+                        item.expectedRejected
+                    ),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

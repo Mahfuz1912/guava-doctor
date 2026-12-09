@@ -693,11 +693,17 @@ class ResearchBenchmarkAndFidelityTest {
         }
         composeRule.onNodeWithTag("benchmark_back_button").assertIsDisplayed()
         composeRule.onNodeWithTag("benchmark_refresh_device_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("benchmark_lazy_column").performScrollToIndex(2)
+        composeRule.onNodeWithTag("benchmark_lazy_column")
+            .performScrollToNode(hasTestTag("run_model_selftest_button"))
+        composeRule.onNodeWithTag("run_model_selftest_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("benchmark_lazy_column")
+            .performScrollToNode(hasTestTag("run_latency_benchmark_button"))
         composeRule.onNodeWithTag("run_latency_benchmark_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("benchmark_lazy_column").performScrollToIndex(3)
+        composeRule.onNodeWithTag("benchmark_lazy_column")
+            .performScrollToNode(hasTestTag("run_bundled_equivalence_button"))
         composeRule.onNodeWithTag("run_bundled_equivalence_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("benchmark_lazy_column").performScrollToIndex(4)
+        composeRule.onNodeWithTag("benchmark_lazy_column")
+            .performScrollToNode(hasTestTag("share_all_exports_button"))
         composeRule.onNodeWithTag("share_all_exports_button").assertIsDisplayed()
     }
 

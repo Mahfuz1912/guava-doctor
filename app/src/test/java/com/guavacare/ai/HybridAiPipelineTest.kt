@@ -210,28 +210,119 @@ class HybridAiPipelineTest {
     }
 
     @Test
-    fun bundledV200ModelAssetsExistPassSelfCheckAndLegacyFilesAreRemoved() {
+    fun spatialConvMapGlobalAveragePoolingMatchesAxis01Mean() {
+        // Construct a [7, 7, 1280] feature map where channel c at cell (h, w) = c * 0.01 + (h * 7 + w) * 0.1
+        val hSize = 7
+        val wSize = 7
+        val channels = 1280
+        val spatialMap = Array(hSize) { h ->
+            Array(wSize) { w ->
+                FloatArray(channels) { c ->
+                    (c * 0.01 + (h * wSize + w) * 0.1).toFloat()
+                }
+            }
+        }
+        val pooled = com.guavacare.ai.ai.featureextractor.TFLiteFeatureExtractor.globalAveragePoolSpatialMap(spatialMap)
+        assertEquals(channels, pooled.size)
+        // Mean of 0..48 is 24.0 -> mean(0.1 * (0..48)) = 2.4
+        assertEquals(2.4f, pooled[0], 1e-4f)
+        assertEquals(2.41f, pooled[1], 1e-4f)
+        assertEquals((1279 * 0.01 + 2.4).toFloat(), pooled[1279], 1e-3f)
+    }
+
+    @Test
+    fun calibratedConfidenceScorerComputesTemperatureSoftmaxAndRejectGate() {
+        val classes = GuavaLeafClass.entries
+        val wc = Array(5) { FloatArray(4) { 0f } }
+        wc[0][0] = 2.0f
+        wc[1][1] = 2.0f
+        wc[2][2] = 2.0f
+        wc[3][3] = 2.0f
+        val bc = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+
+        val scorer = com.guavacare.ai.ai.classifier.ClassConfidenceScorer(
+            classes = classes,
+            wc = wc,
+            bc = bc,
+            featureDim = 4
+        )
+
+        val temp = 1.0981926862082734
+        val rejectThreshold = 0.7863065013998632
+
+        // Strong feature along class 0 -> high calibrated confidence -> NOT rejected
+        val highConf = scorer.score(floatArrayOf(3.0f, 0f, 0f, 0f), temp, rejectThreshold)
+        assertTrue("Expected high confidence > rejectThreshold, got ${highConf.confidence}", highConf.confidence > rejectThreshold)
+        assertFalse(highConf.isRejected)
+        assertEquals(1.0, highConf.probabilitiesByClass.values.sum().toDouble(), 1e-5)
+
+        // Ambiguous feature -> low calibrated confidence -> REJECTED ("Not sure")
+        val lowConf = scorer.score(floatArrayOf(0.2f, 0.15f, 0.1f, 0.05f), temp, rejectThreshold)
+        assertTrue("Expected low confidence < rejectThreshold, got ${lowConf.confidence}", lowConf.confidence < rejectThreshold)
+        assertTrue(lowConf.isRejected)
+    }
+
+    @Test
+    fun honestAboutCopyMatchesExactRequirements() {
+        val en = com.guavacare.ai.core.common.BilingualStrings.get(com.guavacare.ai.domain.model.AppLanguage.ENGLISH)
+        assertEquals(
+            "Trained on 5 classes: Healthy, Anthracnose, Nutrient Stress, Pest Damage, Sooty Mold. " +
+                "Lab test accuracy about 94.6%. When the app is not sure it asks for a new photo " +
+                "(this raises accuracy to about 97.6% on the photos it answers). " +
+                "This is a decision-support aid, not a substitute for an agronomist.",
+            en.modelInfoEvaluation
+        )
+        assertEquals("Not sure - please retake the photo", en.notSureTitle)
+        assertEquals("Closest match: %s", en.closestMatchFormat)
+        assertTrue(en.changelogV41.contains("v4.1"))
+    }
+
+    @Test
+    fun bundledV41ModelAssetsAndSelfTestBundleExistAndLegacyFilesAreRemoved() {
         val assetsRoot = listOf(
             java.io.File("src/main/assets"),
             java.io.File("app/src/main/assets")
         ).first { it.exists() }
 
-        val tfliteFile = java.io.File(assetsRoot, "models/guava_features_fp16.tflite")
+        val tfliteFile = java.io.File(assetsRoot, "models/guava_convmap_fp16.tflite")
+        val appConfigFile = java.io.File(assetsRoot, "classifier/app_config.json")
+        val classWeightsFile = java.io.File(assetsRoot, "classifier/class_weights.json")
         val weightsFile = java.io.File(assetsRoot, "classifier/svm_ovo_weights.json")
         val labelsFile = java.io.File(assetsRoot, "classifier/labels.json")
+        val testVectorsFile = java.io.File(assetsRoot, "selftest/test_vectors.json")
 
-        assertTrue("Missing guava_features_fp16.tflite", tfliteFile.exists() && tfliteFile.length() > 4_000_000L)
+        assertTrue("Missing guava_convmap_fp16.tflite", tfliteFile.exists() && tfliteFile.length() > 4_000_000L)
+        assertTrue("Missing app_config.json", appConfigFile.exists() && appConfigFile.length() > 100L)
+        assertTrue("Missing class_weights.json", classWeightsFile.exists() && classWeightsFile.length() > 100_000L)
         assertTrue("Missing svm_ovo_weights.json", weightsFile.exists() && weightsFile.length() > 100_000L)
         assertTrue("Missing labels.json", labelsFile.exists())
+        assertTrue("Missing selftest/test_vectors.json", testVectorsFile.exists())
 
         // Verify FlatBuffer TFL3 magic header at bytes 4..7
         val header = ByteArray(8)
         tfliteFile.inputStream().use { assertEquals(8, it.read(header)) }
         assertEquals("TFL3", String(header, 4, 4, Charsets.US_ASCII))
 
+        // Verify all 8 self-test images exist
+        val expectedImages = listOf(
+            "t0_Anthracnose.png",
+            "t1_Anthracnose.png",
+            "t2_Healthy.png",
+            "t3_Healthy.png",
+            "t4_Nutrient_Stress.png",
+            "t5_Nutrient_Stress.png",
+            "t6_Pest_Damage.png",
+            "t7_Pest_Damage.png"
+        )
+        expectedImages.forEach { img ->
+            val f = java.io.File(assetsRoot, "selftest/test_images/$img")
+            assertTrue("Missing self-test image: $img", f.exists() && f.length() > 1_000L)
+        }
+
         // Verify legacy files are completely removed
         listOf(
             "models/feature_extractor_fp16.tflite",
+            "models/guava_features_fp16.tflite",
             "classifier/class_labels.json",
             "classifier/scaler_mean.json",
             "classifier/scaler_scale.json",
@@ -243,6 +334,8 @@ class HybridAiPipelineTest {
 
         val labelsText = labelsFile.readText()
         val weightsText = weightsFile.readText()
+        val classWeightsText = classWeightsFile.readText()
+        val appConfigText = appConfigFile.readText()
 
         assertTrue(labelsText.contains("\"Anthracnose\""))
         assertTrue(labelsText.contains("\"Healthy\""))
@@ -255,5 +348,12 @@ class HybridAiPipelineTest {
         assertTrue(weightsText.contains("\"weights\""))
         assertTrue(weightsText.contains("\"bias\""))
         assertTrue(weightsText.contains("\"sign\""))
+
+        assertTrue(classWeightsText.contains("\"wc\""))
+        assertTrue(classWeightsText.contains("\"bc\""))
+
+        assertTrue(appConfigText.contains("\"guava_convmap_fp16.tflite\""))
+        assertTrue(appConfigText.contains("\"temperature\""))
+        assertTrue(appConfigText.contains("\"reject_threshold\""))
     }
 }

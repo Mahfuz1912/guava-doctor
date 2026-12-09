@@ -439,11 +439,11 @@ class GuavaCareComprehensiveQaTest {
                     preferences = UserPreferences(),
                     modelHealth = ModelHealthStatus(
                         isProductionReady = true,
-                        modelVersion = "4.0.0",
+                        modelVersion = "4.1",
                         multiclassStrategy = "OVO",
                         tflitePresent = true,
                         hasImportedTflite = false,
-                        tfliteSource = "assets/models/guava_features_fp16.tflite",
+                        tfliteSource = "assets/models/guava_convmap_fp16.tflite",
                         classifierWeightsReady = true,
                         missingAssets = emptyList(),
                         checks = emptyList(),

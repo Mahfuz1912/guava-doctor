@@ -74,15 +74,15 @@ private class LiteRtInterpreterBackend(
  * Persistent TensorFlow Lite / LiteRT Interpreter wrapper for MobileNetV2 FP16 feature extraction.
  * Keeps the interpreter warm in memory to avoid repeated initialization latency per scan.
  *
- * Loads `guava_features_fp16.tflite` from:
- *  1. App-private internal storage (`filesDir/models/guava_features_fp16.tflite`) if imported in-app, OR
- *  2. Bundled APK assets (`assets/models/guava_features_fp16.tflite`).
+ * Loads `guava_convmap_fp16.tflite` from:
+ *  1. App-private internal storage (`filesDir/models/guava_convmap_fp16.tflite`) if imported in-app, OR
+ *  2. Bundled APK assets (`assets/models/guava_convmap_fp16.tflite`).
  *
- * Supports both:
- *  - Single-output TFLite: `[1, 224, 224, 3]` -> `[1, 1280]`
- *  - Dual-output TFLite (for exact SVM-weighted Feature-Map CAM) in any output index order:
- *      one output of shape `[1, 1280]` (pooled feature vector) and
- *      one output of shape `[1, H, W, 1280]` (final convolutional spatial activations).
+ * Supports:
+ *  - Conv-map single-output TFLite (v4.1 default): `[1, 224, 224, 3]` -> `[1, 7, 7, 1280]`
+ *    computes `F = mean(A, axis=(0, 1))` -> 1280 float32 values in the same pass with zero extra runs.
+ *  - Single-output pooled TFLite: `[1, 224, 224, 3]` -> `[1, 1280]`
+ *  - Dual-output TFLite in any output index order (`[1, 1280]` + `[1, H, W, 1280]`).
  *
  * Output tensor indices are always inspected dynamically at initialization time and passed
  * explicitly to `runForMultipleInputsOutputs`, avoiding single-output index-0 assumptions.
@@ -114,7 +114,7 @@ class TFLiteFeatureExtractor internal constructor(
     @Volatile
     private var tensorMetadata: TFLiteTensorMetadata? = null
 
-    private var pooledOutputIndex: Int = 0
+    private var pooledOutputIndex: Int = -1
     private var spatialOutputIndex: Int = -1
 
     fun ensureInitialized(): TFLiteTensorMetadata {
@@ -171,11 +171,17 @@ class TFLiteFeatureExtractor internal constructor(
             inputBuffer.rewind()
             val startMs = SystemClock.elapsedRealtime()
 
-            val pooledOut = Array(1) { FloatArray(ModelConstants.FEATURE_DIMENSION) }
             val spatialShape = meta.spatialMapShape
-            val wantsSpatial = includeSpatialMap && spatialOutputIndex >= 0 && spatialShape != null
+            val isSpatialOnly = pooledOutputIndex < 0 && spatialOutputIndex >= 0
+            val needsSpatialOutput = isSpatialOnly || (includeSpatialMap && spatialOutputIndex >= 0 && spatialShape != null)
 
-            val spatialOut: Array<Array<Array<FloatArray>>>? = if (wantsSpatial) {
+            val pooledOut: Array<FloatArray>? = if (pooledOutputIndex >= 0) {
+                Array(1) { FloatArray(ModelConstants.FEATURE_DIMENSION) }
+            } else {
+                null
+            }
+
+            val spatialOut: Array<Array<Array<FloatArray>>>? = if (needsSpatialOutput && spatialShape != null) {
                 val h = spatialShape[1]
                 val w = spatialShape[2]
                 val c = spatialShape[3]
@@ -184,12 +190,10 @@ class TFLiteFeatureExtractor internal constructor(
                 null
             }
 
-            // Always use the dynamically detected output tensor indices via runForMultipleInputsOutputs.
-            // Never call tflite.run(input, pooledOut), which hardcodes output index 0 and fails when
-            // dual-output models expose the [1, 7, 7, 1280] spatial feature map at index 0.
-            val outputs = mutableMapOf<Int, Any>(
-                pooledOutputIndex to pooledOut
-            )
+            val outputs = mutableMapOf<Int, Any>()
+            if (pooledOut != null) {
+                outputs[pooledOutputIndex] = pooledOut
+            }
             if (spatialOut != null) {
                 outputs[spatialOutputIndex] = spatialOut
             }
@@ -204,7 +208,15 @@ class TFLiteFeatureExtractor internal constructor(
                 throw IllegalStateException(msg, t)
             }
 
-            val featureVector = pooledOut[0]
+            val featureVector: FloatArray = if (pooledOut != null) {
+                pooledOut[0]
+            } else {
+                val convMap = requireNotNull(spatialOut?.get(0)) {
+                    "Spatial feature map output buffer was not populated."
+                }
+                globalAveragePoolSpatialMap(convMap)
+            }
+
             require(featureVector.size == ModelConstants.FEATURE_DIMENSION) {
                 "Extracted feature vector length mismatch: expected ${ModelConstants.FEATURE_DIMENSION}, got ${featureVector.size}."
             }
@@ -212,7 +224,7 @@ class TFLiteFeatureExtractor internal constructor(
                 val value = featureVector[idx]
                 if (!value.isFinite()) {
                     throw IllegalStateException(
-                        "Non-finite MobileNetV2 feature value ($value) at index $idx (pooledOutputIndex=$pooledOutputIndex)."
+                        "Non-finite MobileNetV2 feature value ($value) at index $idx (pooledOutputIndex=$pooledOutputIndex, spatialOutputIndex=$spatialOutputIndex)."
                     )
                 }
             }
@@ -220,7 +232,7 @@ class TFLiteFeatureExtractor internal constructor(
             val duration = SystemClock.elapsedRealtime() - startMs
             return FeatureExtractionOutput(
                 featureVector = featureVector,
-                spatialFeatureMap = spatialOut?.get(0),
+                spatialFeatureMap = if (includeSpatialMap) spatialOut?.get(0) else null,
                 inferenceTimeMs = duration
             )
         }
@@ -250,7 +262,7 @@ class TFLiteFeatureExtractor internal constructor(
             }
         } catch (e: Exception) {
             throw FileNotFoundException(
-                "Missing guava_features_fp16.tflite in APK assets ($modelAssetPath) and app storage. " +
+                "Missing guava_convmap_fp16.tflite in APK assets ($modelAssetPath) and app storage. " +
                     "Import the .tflite file in Settings or bundle it under app/src/main/assets/$modelAssetPath."
             ).apply { initCause(e) }
         }
@@ -264,6 +276,39 @@ class TFLiteFeatureExtractor internal constructor(
 
     companion object {
         private const val TAG = "GuavaBenchmarkLab"
+
+        /**
+         * Global Average Pooling over spatial dimensions (axis=(0, 1)):
+         *   A shape [H, W, C] -> F shape [C] where F[c] = mean_{h, w} A[h][w][c].
+         * Uses Double accumulation to prevent floating-point drift across the 49 spatial cells.
+         */
+        fun globalAveragePoolSpatialMap(spatialMap: Array<Array<FloatArray>>): FloatArray {
+            val height = spatialMap.size
+            require(height > 0) { "Spatial feature map height must be > 0." }
+            val width = spatialMap[0].size
+            require(width > 0) { "Spatial feature map width must be > 0." }
+            val channels = spatialMap[0][0].size
+            require(channels > 0) { "Spatial feature map channels must be > 0." }
+
+            val sums = DoubleArray(channels)
+            for (h in 0 until height) {
+                val row = spatialMap[h]
+                for (w in 0 until width) {
+                    val cell = row[w]
+                    for (c in 0 until channels) {
+                        val v = cell[c]
+                        if (!v.isFinite()) {
+                            throw IllegalStateException(
+                                "Non-finite spatial conv map activation ($v) at [$h, $w, $c]."
+                            )
+                        }
+                        sums[c] += v.toDouble()
+                    }
+                }
+            }
+            val invCount = 1.0 / (height * width).toDouble()
+            return FloatArray(channels) { c -> (sums[c] * invCount).toFloat() }
+        }
 
         fun validateModelFile(file: File): TFLiteTensorMetadata {
             val startMs = SystemClock.elapsedRealtime()
@@ -336,17 +381,18 @@ class TFLiteFeatureExtractor internal constructor(
                 }
             }
 
-            require(detectedPooledIdx >= 0 && pooledShape != null) {
-                "TFLite model missing required FLOAT32 [1, ${ModelConstants.FEATURE_DIMENSION}] feature output tensor."
+            require(detectedPooledIdx >= 0 || detectedSpatialIdx >= 0) {
+                "TFLite model missing required FLOAT32 [1, 7, 7, ${ModelConstants.FEATURE_DIMENSION}] conv map or [1, ${ModelConstants.FEATURE_DIMENSION}] feature output tensor."
             }
 
+            val effectiveFeatureShape = pooledShape ?: intArrayOf(1, ModelConstants.FEATURE_DIMENSION)
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             return InspectedContract(
                 pooledIndex = detectedPooledIdx,
                 spatialIndex = detectedSpatialIdx,
                 metadata = TFLiteTensorMetadata(
                     inputShape = inputShape,
-                    outputFeatureShape = pooledShape,
+                    outputFeatureShape = effectiveFeatureShape,
                     spatialMapShape = spatialShape,
                     coldInitTimeMs = elapsedMs,
                     pooledOutputIndex = detectedPooledIdx,

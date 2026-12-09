@@ -13,6 +13,8 @@ import com.guavacare.ai.research.BenchmarkSessionResult
 import com.guavacare.ai.research.DeviceInfoCollector
 import com.guavacare.ai.research.DeviceRuntimeInfo
 import com.guavacare.ai.research.EquivalenceDisplayRow
+import com.guavacare.ai.research.ModelSelfTestReport
+import com.guavacare.ai.research.ModelSelfTestRunner
 import com.guavacare.ai.research.PredictionEquivalenceReport
 import com.guavacare.ai.research.ResearchBenchmarkExporter
 import com.guavacare.ai.research.ResearchBenchmarkRunner
@@ -44,6 +46,7 @@ data class ResearchBenchmarkUiState(
     val renderingWarningMessage: String? = null,
     val latencyDisplayModel: SafeLatencyDisplayModel? = null,
     val equivalenceDisplayModel: SafeEquivalenceDisplayModel? = null,
+    val selfTestReport: ModelSelfTestReport? = null,
     val existingExports: List<File> = emptyList(),
     val diagnostics: List<BenchmarkDiagnosticEvent> = emptyList()
 )
@@ -63,6 +66,11 @@ typealias EquivalenceExecutor = suspend (
     onDiagnostic: (String) -> Unit
 ) -> PredictionEquivalenceReport
 
+typealias SelfTestExecutor = suspend (
+    onProgress: (BenchmarkProgress) -> Unit,
+    onDiagnostic: (String) -> Unit
+) -> ModelSelfTestReport
+
 /**
  * Thread-safe, lifecycle-aware ViewModel for ResearchBenchmarkScreen.
  *
@@ -73,6 +81,7 @@ typealias EquivalenceExecutor = suspend (
 class ResearchBenchmarkViewModel(
     private val runner: ResearchBenchmarkRunner,
     val exporter: ResearchBenchmarkExporter,
+    private val selfTestRunner: ModelSelfTestRunner? = null,
     private val latencyExecutor: LatencyBenchmarkExecutor = { choice, uri, onProgress, onDiag ->
         runner.runLatencyBenchmark(
             inputChoice = choice,
@@ -89,6 +98,11 @@ class ResearchBenchmarkViewModel(
             onProgress = onProgress,
             onDiagnostic = onDiag
         )
+    },
+    private val selfTestExecutor: SelfTestExecutor? = selfTestRunner?.let { stRunner ->
+        { onProgress, onDiag ->
+            stRunner.runSelfTest(onProgress = onProgress, onDiagnostic = onDiag)
+        }
     }
 ) : ViewModel() {
 
@@ -167,6 +181,66 @@ class ResearchBenchmarkViewModel(
     fun reportShareError(message: String) {
         recordDiagnostic("ERROR", message)
         _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    fun startModelSelfTest() {
+        if (_uiState.value.isRunning) return
+        val executor = selfTestExecutor
+        if (executor == null) {
+            _uiState.update { it.copy(errorMessage = "Self-test runner is unavailable.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isRunning = true,
+                progress = BenchmarkProgress("Running v4.1 8-image model self-test...", 0, 9),
+                errorMessage = null,
+                renderingWarningMessage = null,
+                completionBannerMessage = null
+            )
+        }
+        recordDiagnostic("INFO", "Launching v4.1 8-image model self-test against test_vectors.json...")
+
+        activeJob = viewModelScope.launch {
+            try {
+                val report = executor(
+                    { p -> _uiState.update { state -> if (state.isRunning) state.copy(progress = p) else state } },
+                    { msg -> recordDiagnostic("INFO", msg) }
+                )
+                val statusBanner = if (report.allPassed) {
+                    "Self-test PASS: ${report.passedCount}/${report.totalCount} images matched prediction, confidence (±0.02), and rejection flag."
+                } else {
+                    "Self-test FAIL: ${report.passedCount}/${report.totalCount} images passed. Review per-image deltas below."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        isRunning = false,
+                        progress = null,
+                        selfTestReport = report,
+                        completionBannerMessage = if (report.allPassed) statusBanner else null,
+                        errorMessage = if (!report.allPassed) statusBanner else null
+                    )
+                }
+                recordDiagnostic(if (report.allPassed) "INFO" else "ERROR", statusBanner)
+            } catch (ce: CancellationException) {
+                recordDiagnostic("WARN", "Self-test coroutine cancelled.")
+                _uiState.update { it.copy(isRunning = false, progress = null) }
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "[SelfTest] Model self-test failed", t)
+                val errText = t.message ?: "Model self-test failed (${t.javaClass.simpleName})."
+                recordDiagnostic("ERROR", "Self-test error: $errText")
+                _uiState.update {
+                    it.copy(
+                        isRunning = false,
+                        progress = null,
+                        errorMessage = errText
+                    )
+                }
+            } finally {
+                activeJob = null
+            }
+        }
     }
 
     fun startLatencyBenchmark() {
@@ -396,7 +470,12 @@ class ResearchBenchmarkViewModel(
                 val appContext = context.applicationContext
                 val exporter = ResearchBenchmarkExporter(appContext)
                 val runner = ResearchBenchmarkRunner(context = appContext, exporter = exporter)
-                return ResearchBenchmarkViewModel(runner = runner, exporter = exporter) as T
+                val selfTestRunner = ModelSelfTestRunner(context = appContext)
+                return ResearchBenchmarkViewModel(
+                    runner = runner,
+                    exporter = exporter,
+                    selfTestRunner = selfTestRunner
+                ) as T
             }
         }
 

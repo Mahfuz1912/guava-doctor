@@ -1,0 +1,32 @@
+{
+ "version": "2.1",
+ "model_file": "guava_convmap_fp16.tflite",
+ "input": {
+  "size": 224,
+  "channels": 3,
+  "order": "RGB",
+  "normalize": "x/127.5 - 1.0",
+  "dtype": "float32"
+ },
+ "output": {
+  "name": "last conv map",
+  "shape": [
+   1,
+   7,
+   7,
+   1280
+  ]
+ },
+ "temperature": 1.0981926862082734,
+ "reject_threshold": 0.7863065013998632,
+ "reject_target_coverage": 0.9,
+ "steps": [
+  "A = model output (7x7x1280)",
+  "F = mean(A, axis=(0,1))  -> 1280 values",
+  "pairwise scores s_k = sign*(W[k].F + bias[k]); majority vote -> predicted class c (svm_ovo_weights.json)",
+  "class scores S_j = wc[j].F + bc[j]; confidence = max(softmax(S / temperature))  (class_weights.json)",
+  "if confidence < reject_threshold: show 'Not sure - retake photo' (still show the top guess in small text)",
+  "heatmap = ReLU(sum_k wc[c][k] * A[:,:,k]) (7x7) -> bilinear to image size -> min-max to 0..1 -> jet colormap overlay alpha 0.45"
+ ],
+ "honesty": "Heatmap shows what the classifier's evidence is built from; it is an explanation aid, not a lesion detector."
+}

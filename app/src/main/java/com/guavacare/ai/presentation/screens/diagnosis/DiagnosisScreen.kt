@@ -132,6 +132,9 @@ fun DiagnosisScreen(
         VoteConfidenceTier.LOW -> strings.confidenceLowRetake
     }
     val voteCountText = String.format(Locale.US, strings.voteCountFormat, pred.winningVotes, pred.maxVotes)
+    val calibratedPercentText = pred.calibratedConfidence?.let { conf ->
+        String.format(Locale.US, "%.1f%%", (conf * 100f).coerceIn(0f, 100f))
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -172,52 +175,58 @@ fun DiagnosisScreen(
                         )
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                val bullets = if (advisory != null) {
-                                    if (language == AppLanguage.ENGLISH) advisory.managementEn else advisory.managementBn
-                                } else {
-                                    emptyList()
-                                }
-                                val summary = buildString {
-                                    appendLine(strings.appTitle)
-                                    if (pred.isMockResult) appendLine("[DEV MOCK MODE]")
-                                    appendLine("${pred.predictedClass.displayNameEn} (${pred.predictedClass.displayNameBn})")
-                                    appendLine("${strings.confidenceLabel}: $confidenceTierLabel ($voteCountText)")
-                                    if (orchardName.isNotBlank()) appendLine("Orchard: $orchardName")
-                                    if (plotId.isNotBlank()) appendLine("Plot: $plotId")
-                                    if (notes.isNotBlank()) appendLine("Notes: $notes")
-                                    if (bullets.isNotEmpty()) {
-                                        appendLine()
-                                        appendLine("${strings.generalManagement}:")
-                                        bullets.take(3).forEach { appendLine("- $it") }
-                                    }
-                                    appendLine()
-                                    appendLine(strings.modelInfoDisclaimer)
-                                }
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "${strings.appTitle}: ${pred.predictedClass.displayNameEn}")
-                                    putExtra(Intent.EXTRA_TEXT, summary)
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, strings.shareDiagnosis))
-                                }
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("diagnosis_share_button")
+                    if (!pred.isRejected) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Share,
-                                contentDescription = strings.shareDiagnosis,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            IconButton(
+                                onClick = {
+                                    val bullets = if (advisory != null) {
+                                        if (language == AppLanguage.ENGLISH) advisory.managementEn else advisory.managementBn
+                                    } else {
+                                        emptyList()
+                                    }
+                                    val summary = buildString {
+                                        appendLine(strings.appTitle)
+                                        if (pred.isMockResult) appendLine("[DEV MOCK MODE]")
+                                        appendLine("${pred.predictedClass.displayNameEn} (${pred.predictedClass.displayNameBn})")
+                                        if (calibratedPercentText != null) {
+                                            appendLine("${strings.confidenceLabel}: $calibratedPercentText ($voteCountText)")
+                                        } else {
+                                            appendLine("${strings.confidenceLabel}: $confidenceTierLabel ($voteCountText)")
+                                        }
+                                        if (orchardName.isNotBlank()) appendLine("Orchard: $orchardName")
+                                        if (plotId.isNotBlank()) appendLine("Plot: $plotId")
+                                        if (notes.isNotBlank()) appendLine("Notes: $notes")
+                                        if (bullets.isNotEmpty()) {
+                                            appendLine()
+                                            appendLine("${strings.generalManagement}:")
+                                            bullets.take(3).forEach { appendLine("- $it") }
+                                        }
+                                        appendLine()
+                                        appendLine(strings.modelInfoDisclaimer)
+                                    }
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "${strings.appTitle}: ${pred.predictedClass.displayNameEn}")
+                                        putExtra(Intent.EXTRA_TEXT, summary)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(shareIntent, strings.shareDiagnosis))
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("diagnosis_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = strings.shareDiagnosis,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -226,6 +235,154 @@ fun DiagnosisScreen(
             if (pred.isMockResult) {
                 item { DevMockModeBanner(text = strings.devMockBanner) }
             }
+
+            if (pred.isRejected) {
+                // "Not sure" retake state: do NOT present as a diagnosis
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("diagnosis_not_sure_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = strings.notSureTitle,
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = strings.notSureTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("diagnosis_not_sure_title")
+                                )
+                            }
+
+                            Text(
+                                text = strings.notSureSubtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            // Captured photo preview (plain original, no diagnosis overlay)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF101712))
+                            ) {
+                                val imageFile = remember(pred.imagePath) { File(pred.imagePath) }
+                                val fallbackImage = remember(readyState.originalBitmap) {
+                                    readyState.originalBitmap?.asImageBitmap()
+                                }
+                                if (imageFile.exists()) {
+                                    AsyncImage(
+                                        model = imageFile,
+                                        contentDescription = "Captured guava leaf photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (fallbackImage != null) {
+                                    Image(
+                                        bitmap = fallbackImage,
+                                        contentDescription = "Captured guava leaf photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+
+                            // Retake tips checklist
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        strings.notSureTipOneLeaf,
+                                        strings.notSureTipFillsFrame,
+                                        strings.notSureTipGoodDaylight,
+                                        strings.notSureTipNoHandOrOtherLeaves
+                                    ).forEach { tip ->
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = tip,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = onScanAgain,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .testTag("diagnosis_not_sure_retake_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(text = strings.retakePhoto)
+                            }
+
+                            // Best guess shown ONLY in small grey text
+                            Text(
+                                text = String.format(Locale.US, strings.closestMatchFormat, primaryClassName),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("diagnosis_closest_match_text")
+                            )
+                        }
+                    }
+                }
+            } else {
 
             // Clean Farmer-Friendly Result Hero Card (Disease Name + Status only)
             item {
@@ -301,10 +458,14 @@ fun DiagnosisScreen(
                                 VoteConfidenceTier.MEDIUM -> MaterialTheme.colorScheme.onSecondaryContainer
                                 VoteConfidenceTier.LOW -> MaterialTheme.colorScheme.onTertiaryContainer
                             }
-                            val compactBadgeLabel = when (pred.confidenceTier) {
-                                VoteConfidenceTier.HIGH -> "${strings.confidenceHigh} ($voteCountText)"
-                                VoteConfidenceTier.MEDIUM -> "${strings.confidenceMedium} ($voteCountText)"
-                                VoteConfidenceTier.LOW -> "${strings.confidenceLabel}: $voteCountText"
+                            val compactBadgeLabel = if (calibratedPercentText != null) {
+                                "${strings.confidenceLabel}: $calibratedPercentText"
+                            } else {
+                                when (pred.confidenceTier) {
+                                    VoteConfidenceTier.HIGH -> "${strings.confidenceHigh} ($voteCountText)"
+                                    VoteConfidenceTier.MEDIUM -> "${strings.confidenceMedium} ($voteCountText)"
+                                    VoteConfidenceTier.LOW -> "${strings.confidenceLabel}: $voteCountText"
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -628,6 +789,7 @@ fun DiagnosisScreen(
                     }
                 }
             }
+            } // end else (!pred.isRejected)
 
             // Compact Model Info & Expert Diagnosis Notice
             item {

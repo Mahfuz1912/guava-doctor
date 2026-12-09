@@ -229,7 +229,7 @@ fun AboutScreen(
                 }
             }
 
-            // Model Info & v2.0.0 Changelog Card
+            // Model Info & Changelog Card
             item {
                 AboutSectionCard(title = strings.modelInfoTitle) {
                     Text(
@@ -241,13 +241,8 @@ fun AboutScreen(
                     Text(
                         text = strings.modelInfoEvaluation,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = strings.modelInfoDisclaimer,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("about_model_honesty_text")
                     )
                     HorizontalDivider(
                         thickness = 0.6.dp,
@@ -258,6 +253,13 @@ fun AboutScreen(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = strings.changelogV41,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("about_changelog_v41")
                     )
                     Text(
                         text = strings.changelogV200,

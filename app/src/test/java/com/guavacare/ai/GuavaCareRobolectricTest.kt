@@ -73,15 +73,27 @@ class GuavaCareRobolectricTest {
         val validator = ModelValidator(context)
         val health = validator.inspect()
         assertTrue("Expected real bundled classifier weights to be READY", health.classifierWeightsReady)
-        assertTrue("Expected bundled guava_features_fp16.tflite to be detected", health.tflitePresent)
+        assertTrue("Expected bundled guava_convmap_fp16.tflite to be detected", health.tflitePresent)
         assertTrue("Expected full Production Mode readiness with bundled .tflite + SVM weights", health.isProductionReady)
         assertEquals("OVO", health.multiclassStrategy)
-        assertTrue("Expected guava_features_fp16.tflite source", health.tfliteSource.contains("guava_features_fp16.tflite"))
+        assertTrue(
+            "Expected guava_convmap_fp16.tflite asset check to pass",
+            health.checks.any { it.path == com.guavacare.ai.core.constants.ModelConstants.TFLITE_MODEL_ASSET_PATH && it.present }
+        )
 
+        val labelsText = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.LABELS_ASSET_PATH)
         val svm = com.guavacare.ai.ai.classifier.LinearSVMClassifier.fromJson(
             weightsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
-            labelsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.LABELS_ASSET_PATH),
+            labelsJson = labelsText,
             enforceProductionContract = true
+        )
+        val scorer = com.guavacare.ai.ai.classifier.ClassConfidenceScorer.fromJson(
+            classWeightsJson = validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.CLASS_WEIGHTS_ASSET_PATH),
+            labelsJson = labelsText,
+            enforceProductionContract = true
+        )
+        val appConfig = com.guavacare.ai.ai.classifier.ModelAppConfig.fromJson(
+            validator.readAssetText(com.guavacare.ai.core.constants.ModelConstants.APP_CONFIG_ASSET_PATH)
         )
 
         assertEquals(1280, svm.featureDimension)
@@ -90,11 +102,12 @@ class GuavaCareRobolectricTest {
 
         val sampleFeatures = FloatArray(1280) { idx -> (idx % 17) * 0.05f }
         val prediction = svm.predict(sampleFeatures)
+        val conf = scorer.score(sampleFeatures, appConfig.temperature, appConfig.rejectThreshold)
         assertEquals(5, prediction.allScores.size)
         assertEquals(10, prediction.pairwiseScores.size)
         assertTrue("Expected winningVotes in 1..4", prediction.winningVotes in 1..4)
         assertEquals(4, prediction.maxVotes)
-        assertEquals(null, prediction.calibratedConfidence)
+        assertTrue("Expected finite confidence in [0,1]", conf.confidence in 0f..1f)
         prediction.pairwiseScores.forEach { pair ->
             assertTrue("Expected finite SVM score, got ${pair.rawScore}", pair.rawScore.isFinite())
         }

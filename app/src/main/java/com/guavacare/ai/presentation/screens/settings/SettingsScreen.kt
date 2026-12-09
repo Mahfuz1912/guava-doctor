@@ -591,27 +591,28 @@ fun AboutResearchScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "MobileNetV2 (FP16 TFLite) → Linear SVM (OvO, scaler folded in)",
+                            text = "MobileNetV2 Conv-Map (FP16 TFLite) → Linear SVM (OvO)",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     DiagnosticMonoLine("Input Tensor", "Center-crop square → 224 × 224 × 3 RGB, [-1, 1]")
-                    DiagnosticMonoLine("Deep Features", "1280-D MobileNetV2 float32 embedding")
+                    DiagnosticMonoLine("Conv Feature Map", "[1, 7, 7, 1280] → Global Mean Pool (1280-D)")
                     DiagnosticMonoLine("Classifier", "Plain OvO Linear SVM (10 pairs, majority vote)")
-                    DiagnosticMonoLine("Confidence", "Vote-based tier (4/4 High, 3/4 Medium, ≤2 Low)")
-                    DiagnosticMonoLine("Explainability", "On-Device Occlusion Attribution / Feature-Map CAM")
+                    DiagnosticMonoLine("Confidence", "Temperature-calibrated softmax + reject threshold")
+                    DiagnosticMonoLine("Explainability", "On-Device Feature-Map Attribution")
                 }
             }
 
             item {
-                SettingsGroupCard(title = "Model Info & Leakage-Controlled Evaluation") {
+                SettingsGroupCard(title = "Model Info & Evaluation") {
                     DiagnosticMonoLine("Model Parameters", ModelConstants.REFERENCE_PARAMETER_COUNT)
                     DiagnosticMonoLine("On-Device Model Size", ModelConstants.REFERENCE_TOTAL_MODEL_SIZE)
-                    DiagnosticMonoLine("Test Set Accuracy", "${ModelConstants.REFERENCE_TEST_ACCURACY} (5 classes)")
+                    DiagnosticMonoLine("Lab Test Accuracy", "${ModelConstants.REFERENCE_TEST_ACCURACY} (5 classes)")
+                    DiagnosticMonoLine("Selective Accuracy", "${ModelConstants.REFERENCE_SELECTIVE_ACCURACY} (when answered)")
                     DiagnosticMonoLine("Runtime", "100% Offline On-Device (LiteRT CPU)")
                     Text(
-                        text = "Evaluated on a leakage-controlled test set. This tool supports, not replaces, expert diagnosis.",
+                        text = strings.modelInfoEvaluation,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

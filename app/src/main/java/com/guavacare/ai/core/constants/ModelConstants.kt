@@ -1,14 +1,19 @@
 package com.guavacare.ai.core.constants
 
 object ModelConstants {
-    const val TFLITE_MODEL_ASSET_PATH = "models/guava_features_fp16.tflite"
+    const val TFLITE_MODEL_ASSET_PATH = "models/guava_convmap_fp16.tflite"
     const val CLASSIFIER_DIR = "classifier"
+    const val APP_CONFIG_ASSET_PATH = "classifier/app_config.json"
+    const val CLASS_WEIGHTS_ASSET_PATH = "classifier/class_weights.json"
     const val SVM_OVO_WEIGHTS_ASSET_PATH = "classifier/svm_ovo_weights.json"
     const val LABELS_ASSET_PATH = "classifier/labels.json"
+    const val SELF_TEST_VECTORS_ASSET_PATH = "selftest/test_vectors.json"
+    const val SELF_TEST_ASSET_DIR = "selftest"
     const val ADVISORY_ASSET_PATH = "advisory/advisory_content.json"
 
     const val INPUT_IMAGE_SIZE = 224
     const val INPUT_CHANNELS = 3
+    const val CONV_MAP_GRID_SIZE = 7
     const val FEATURE_DIMENSION = 1280
     const val NUM_CLASSES = 5
     const val EXPECTED_SVM_PAIRS = 10
@@ -33,13 +38,14 @@ object ModelConstants {
     // Legacy numeric margin constant preserved for benchmark schema compatibility
     const val LOW_MARGIN_WARNING_THRESHOLD = 0.35f
 
-    // Model & evaluation metadata (v4.0.0 leakage-controlled hybrid model)
-    const val MODEL_VERSION_LABEL = "v4.0.0"
+    // Model & evaluation metadata (v4.1 conv-map MobileNetV2 + OvO Linear SVM + temperature calibration)
+    const val MODEL_VERSION_LABEL = "v4.1"
     const val RESEARCH_TITLE =
         "An Explainable Lightweight Hybrid Framework for Real-Time Guava Leaf Health Assessment: Insights from Bangladesh"
-    const val REFERENCE_TEST_ACCURACY = "94.6%"
+    const val REFERENCE_TEST_ACCURACY = "~94.6%"
+    const val REFERENCE_SELECTIVE_ACCURACY = "~97.6%"
     const val REFERENCE_PARAMETER_COUNT = "~2.26M"
-    const val REFERENCE_FEATURE_EXTRACTOR_SIZE = "~4.4 MB"
-    const val REFERENCE_TOTAL_MODEL_SIZE = "~4.4 MB"
+    const val REFERENCE_FEATURE_EXTRACTOR_SIZE = "~4.3 MB"
+    const val REFERENCE_TOTAL_MODEL_SIZE = "~4.7 MB"
     const val REFERENCE_INFERENCE_TIME = "14.94 ms"
 }

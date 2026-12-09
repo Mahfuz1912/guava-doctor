@@ -1,7 +1,9 @@
 package com.guavacare.ai.ai.inference
 
 import android.content.Context
+import com.guavacare.ai.ai.classifier.ClassConfidenceScorer
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
+import com.guavacare.ai.ai.classifier.ModelAppConfig
 import com.guavacare.ai.ai.featureextractor.ModelFileStorage
 import com.guavacare.ai.core.constants.ModelConstants
 import java.util.Locale
@@ -29,9 +31,9 @@ data class ModelHealthStatus(
 )
 
 /**
- * Inspects bundled assets (`guava_features_fp16.tflite`, `svm_ovo_weights.json`, `labels.json`)
- * and executes the in-app classifier self-check (feature length == 1280, weights shape == 10 x 1280)
- * before allowing Production Mode inference.
+ * Inspects bundled assets (`guava_convmap_fp16.tflite`, `app_config.json`, `class_weights.json`,
+ * `svm_ovo_weights.json`, `labels.json`) and executes the in-app classifier self-check before
+ * allowing Production Mode inference.
  */
 class ModelValidator(
     private val context: Context,
@@ -69,7 +71,7 @@ class ModelValidator(
                 if (tfliteSizeBytes > 0L) "Bundled APK asset (${"%.2f".format(Locale.US, mb)} MB)"
                 else "Bundled APK asset"
             }
-            else -> "Missing — bundle guava_features_fp16.tflite"
+            else -> "Missing — bundle guava_convmap_fp16.tflite"
         }
 
         checks += AssetCheckItem(
@@ -77,18 +79,20 @@ class ModelValidator(
             present = tfliteValid,
             detail = when {
                 importedTflite && tfliteHeaderValid -> "Verified on-device import ($tfliteSource)"
-                bundledTflite && tfliteHeaderValid -> "FP16 MobileNetV2 verified ($tfliteSource)"
+                bundledTflite && tfliteHeaderValid -> "FP16 MobileNetV2 conv-map verified ($tfliteSource)"
                 tflitePresent && !tfliteHeaderValid -> "Invalid TFLite file header (expected TFL3)"
-                else -> "Missing guava_features_fp16.tflite in assets/models/"
+                else -> "Missing guava_convmap_fp16.tflite in assets/models/"
             }
         )
         if (!tfliteValid) {
             missing += ModelConstants.TFLITE_MODEL_ASSET_PATH
-            selfCheckError = "Feature extractor asset guava_features_fp16.tflite is missing or invalid."
+            selfCheckError = "Feature extractor asset guava_convmap_fp16.tflite is missing or invalid."
         }
 
         val labelsExists = assetExists(ModelConstants.LABELS_ASSET_PATH)
         val weightsExists = assetExists(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH)
+        val classWeightsExists = assetExists(ModelConstants.CLASS_WEIGHTS_ASSET_PATH)
+        val appConfigExists = assetExists(ModelConstants.APP_CONFIG_ASSET_PATH)
 
         var classifierReady = false
         if (!labelsExists) {
@@ -109,16 +113,44 @@ class ModelValidator(
             )
             selfCheckError = selfCheckError ?: "Missing classifier/svm_ovo_weights.json."
         }
+        if (!classWeightsExists) {
+            missing += ModelConstants.CLASS_WEIGHTS_ASSET_PATH
+            checks += AssetCheckItem(
+                path = ModelConstants.CLASS_WEIGHTS_ASSET_PATH,
+                present = false,
+                detail = "Missing class_weights.json"
+            )
+            selfCheckError = selfCheckError ?: "Missing classifier/class_weights.json."
+        }
+        if (!appConfigExists) {
+            missing += ModelConstants.APP_CONFIG_ASSET_PATH
+            checks += AssetCheckItem(
+                path = ModelConstants.APP_CONFIG_ASSET_PATH,
+                present = false,
+                detail = "Missing app_config.json"
+            )
+            selfCheckError = selfCheckError ?: "Missing classifier/app_config.json."
+        }
 
-        if (labelsExists && weightsExists) {
+        if (labelsExists && weightsExists && classWeightsExists && appConfigExists) {
             try {
                 val labelsText = readAssetText(ModelConstants.LABELS_ASSET_PATH)
                 val weightsText = readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH)
+                val classWeightsText = readAssetText(ModelConstants.CLASS_WEIGHTS_ASSET_PATH)
+                val appConfigText = readAssetText(ModelConstants.APP_CONFIG_ASSET_PATH)
+
                 val svm = LinearSVMClassifier.fromJson(
                     weightsJson = weightsText,
                     labelsJson = labelsText,
                     enforceProductionContract = true
                 )
+                val confidenceScorer = ClassConfidenceScorer.fromJson(
+                    classWeightsJson = classWeightsText,
+                    labelsJson = labelsText,
+                    enforceProductionContract = true
+                )
+                val appConfig = ModelAppConfig.fromJson(appConfigText)
+
                 classifierReady = true
                 checks += AssetCheckItem(
                     path = ModelConstants.LABELS_ASSET_PATH,
@@ -130,9 +162,25 @@ class ModelValidator(
                     present = true,
                     detail = "OvO Linear SVM verified (${svm.weights.size} x ${svm.featureDimension}, scaler folded)"
                 )
+                checks += AssetCheckItem(
+                    path = ModelConstants.CLASS_WEIGHTS_ASSET_PATH,
+                    present = true,
+                    detail = "Class weights verified (${confidenceScorer.wc.size} x ${confidenceScorer.featureDim})"
+                )
+                checks += AssetCheckItem(
+                    path = ModelConstants.APP_CONFIG_ASSET_PATH,
+                    present = true,
+                    detail = String.format(
+                        Locale.US,
+                        "Config v%s (T=%.3f, reject<%.3f)",
+                        appConfig.version,
+                        appConfig.temperature,
+                        appConfig.rejectThreshold
+                    )
+                )
             } catch (t: Throwable) {
                 classifierReady = false
-                val msg = t.message ?: "SVM weights self-check failed"
+                val msg = t.message ?: "Classifier config self-check failed"
                 selfCheckError = selfCheckError ?: msg
                 missing += "${ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH} (self-check failed)"
                 checks += AssetCheckItem(

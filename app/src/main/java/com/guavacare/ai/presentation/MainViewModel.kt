@@ -1034,10 +1034,10 @@ class MainViewModel(
                 if (!isAuthenticated) {
                     container.preferencesRepository.incrementGuestScanCount()
                 }
-                // Auto-save guest scans (scans 1..3) so they migrate seamlessly to Firestore upon sign-in,
-                // and auto-save authenticated scans when autoSaveScans is enabled.
+                // Auto-save confirmed diagnoses (skip auto-saving rejected "Not sure" results so
+                // uncertain photos are not stored as diagnoses).
                 var savedId: Long? = null
-                if (!isAuthenticated || prefs.autoSaveScans) {
+                if (!outcome.result.isRejected && (!isAuthenticated || prefs.autoSaveScans)) {
                     savedId = persistPrediction(outcome.result, "", "", "")
                 }
                 _scanFlowState.value = ScanFlowState.Ready(
@@ -1264,7 +1264,7 @@ class MainViewModel(
                 imagePath = record.imagePath,
                 predictedClass = record.predictedClass,
                 decisionScore = record.decisionScore,
-                calibratedConfidence = null,
+                calibratedConfidence = record.calibratedConfidence,
                 marginToRunnerUp = record.marginToRunnerUp,
                 allScores = scores,
                 strategy = SvmMulticlassStrategy.OVO,
