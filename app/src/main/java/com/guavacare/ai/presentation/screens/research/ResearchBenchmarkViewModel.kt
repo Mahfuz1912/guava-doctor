@@ -38,6 +38,7 @@ data class ResearchBenchmarkUiState(
     val parityChoices: List<BenchmarkInputChoice>,
     val selectedChoice: BenchmarkInputChoice,
     val customBenchmarkUri: Uri? = null,
+    val customBenchmarkDisplayName: String? = null,
     val diagnosticIncludeSpatialMap: Boolean = false,
     val isRunning: Boolean = false,
     val progress: BenchmarkProgress? = null,
@@ -118,6 +119,7 @@ class ResearchBenchmarkViewModel(
     val uiState: StateFlow<ResearchBenchmarkUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
+    private var restoreJob: Job? = null
 
     init {
         restoreSavedResultsFromDisk()
@@ -125,13 +127,37 @@ class ResearchBenchmarkViewModel(
 
     fun selectBundledChoice(choice: BenchmarkInputChoice) {
         if (_uiState.value.isRunning) return
-        _uiState.update { it.copy(selectedChoice = choice, customBenchmarkUri = null) }
+        restoreJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedChoice = choice,
+                customBenchmarkUri = null,
+                customBenchmarkDisplayName = null,
+                latencyDisplayModel = null,
+                completionBannerMessage = null,
+                errorMessage = null,
+                renderingWarningMessage = null
+            )
+        }
+        recordDiagnostic("INFO", "Selected bundled v4.1 input image: ${choice.displayName}")
     }
 
     fun selectCustomBenchmarkUri(uri: Uri) {
         if (_uiState.value.isRunning) return
-        _uiState.update { it.copy(customBenchmarkUri = uri) }
-        recordDiagnostic("INFO", "Selected custom fixed benchmark image URI.")
+        restoreJob?.cancel()
+        val resolvedName = runCatching { runner.resolveDisplayName(uri) }
+            .getOrElse { uri.lastPathSegment ?: "custom_image" }
+        _uiState.update {
+            it.copy(
+                customBenchmarkUri = uri,
+                customBenchmarkDisplayName = resolvedName,
+                latencyDisplayModel = null,
+                completionBannerMessage = null,
+                errorMessage = null,
+                renderingWarningMessage = null
+            )
+        }
+        recordDiagnostic("INFO", "Selected custom fixed benchmark image: $resolvedName")
     }
 
     fun setDiagnosticIncludeSpatialMap(enabled: Boolean) {
@@ -139,15 +165,42 @@ class ResearchBenchmarkViewModel(
         _uiState.update { it.copy(diagnosticIncludeSpatialMap = enabled) }
         recordDiagnostic(
             "INFO",
-            "Equivalence extraction mode set to ${if (enabled) "diagnostic includeSpatialMap=true (discard CAM)" else "default indexed pooled output (includeSpatialMap=false)"}."
+            "Equivalence extraction mode set to ${if (enabled) "retain spatial map alongside GAP" else "default v4.1 7x7 conv-map GAP"}."
         )
+    }
+
+    fun clearSavedResults() {
+        if (_uiState.value.isRunning) return
+        restoreJob?.cancel()
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) { exporter.clearAllExports() }
+            _uiState.update {
+                it.copy(
+                    latencyDisplayModel = null,
+                    equivalenceDisplayModel = null,
+                    selfTestReport = null,
+                    existingExports = emptyList(),
+                    errorMessage = null,
+                    renderingWarningMessage = null,
+                    completionBannerMessage = if (deleted > 0) {
+                        "Cleared $deleted saved export file(s) and reset displayed results."
+                    } else {
+                        "Reset displayed results."
+                    }
+                )
+            }
+            recordDiagnostic("INFO", "Cleared saved benchmark results ($deleted file(s) removed).")
+        }
     }
 
     fun refreshDeviceAndExports() {
         if (_uiState.value.isRunning) return
         viewModelScope.launch {
             val freshInfo = withContext(Dispatchers.Default) { runner.collectCurrentDeviceInfo() }
-            val exports = withContext(Dispatchers.IO) { exporter.listExistingExportFiles() }
+            val exports = withContext(Dispatchers.IO) {
+                exporter.purgeStaleModelExportsIfNeeded()
+                exporter.listExistingExportFiles()
+            }
             _uiState.update {
                 it.copy(
                     deviceInfo = freshInfo,
@@ -158,9 +211,6 @@ class ResearchBenchmarkViewModel(
                 "INFO",
                 "Refreshed telemetry: offline=${freshInfo.networkDisabledDuringTest}, exports=${exports.size}/4"
             )
-            if (_uiState.value.latencyDisplayModel == null || _uiState.value.equivalenceDisplayModel == null) {
-                restoreSavedResultsFromDisk()
-            }
         }
     }
 
@@ -185,6 +235,7 @@ class ResearchBenchmarkViewModel(
 
     fun startModelSelfTest() {
         if (_uiState.value.isRunning) return
+        restoreJob?.cancel()
         val executor = selfTestExecutor
         if (executor == null) {
             _uiState.update { it.copy(errorMessage = "Self-test runner is unavailable.") }
@@ -194,6 +245,7 @@ class ResearchBenchmarkViewModel(
             it.copy(
                 isRunning = true,
                 progress = BenchmarkProgress("Running v4.1 8-image model self-test...", 0, 9),
+                selfTestReport = null,
                 errorMessage = null,
                 renderingWarningMessage = null,
                 completionBannerMessage = null
@@ -245,18 +297,21 @@ class ResearchBenchmarkViewModel(
 
     fun startLatencyBenchmark() {
         if (_uiState.value.isRunning) return
+        restoreJob?.cancel()
         val choice = _uiState.value.selectedChoice
         val customUri = _uiState.value.customBenchmarkUri
+        val activeName = _uiState.value.customBenchmarkDisplayName ?: choice.displayName
         _uiState.update {
             it.copy(
                 isRunning = true,
-                progress = BenchmarkProgress("Preparing latency benchmark...", 0, 113),
+                progress = BenchmarkProgress("Preparing latency benchmark for $activeName...", 0, 113),
+                latencyDisplayModel = null,
                 errorMessage = null,
                 renderingWarningMessage = null,
                 completionBannerMessage = null
             )
         }
-        recordDiagnostic("INFO", "Launching 10 warm-up + 100 measured latency benchmark...")
+        recordDiagnostic("INFO", "Launching v4.1 10 warm-up + 100 measured latency benchmark on '$activeName'...")
 
         activeJob = viewModelScope.launch {
             try {
@@ -317,13 +372,15 @@ class ResearchBenchmarkViewModel(
         diagnosticIncludeSpatialMap: Boolean = _uiState.value.diagnosticIncludeSpatialMap
     ) {
         if (_uiState.value.isRunning) return
+        restoreJob?.cancel()
         val total = (if (includeBundledParityImages) initialChoices.size else 0) + customImageUris.size
         if (total <= 0) return
 
         _uiState.update {
             it.copy(
                 isRunning = true,
-                progress = BenchmarkProgress("Preparing prediction equivalence...", 0, total + 2),
+                progress = BenchmarkProgress("Preparing v4.1 prediction equivalence ($total image(s))...", 0, total + 2),
+                equivalenceDisplayModel = null,
                 errorMessage = null,
                 renderingWarningMessage = null,
                 completionBannerMessage = null
@@ -331,7 +388,7 @@ class ResearchBenchmarkViewModel(
         }
         recordDiagnostic(
             "INFO",
-            "Launching prediction equivalence on $total image(s) (diagnosticIncludeSpatialMap=$diagnosticIncludeSpatialMap)..."
+            "Launching v4.1 prediction equivalence on $total image(s) (bundled=$includeBundledParityImages, custom=${customImageUris.size})..."
         )
 
         activeJob = viewModelScope.launch {
@@ -390,9 +447,11 @@ class ResearchBenchmarkViewModel(
     }
 
     private fun restoreSavedResultsFromDisk() {
-        viewModelScope.launch {
+        restoreJob?.cancel()
+        restoreJob = viewModelScope.launch {
             val fallbackInfo = _uiState.value.deviceInfo
             val (exports, restoredSession, restoredEquiv, warning) = withContext(Dispatchers.IO) {
+                exporter.purgeStaleModelExportsIfNeeded()
                 val existing = exporter.listExistingExportFiles()
                 var warnMsg: String? = null
                 val session = runCatching { exporter.restoreLastBenchmarkSession(fallbackInfo) }
@@ -486,16 +545,21 @@ class ResearchBenchmarkViewModel(
             val firstPred = session.samples.firstOrNull()
             val allSame = session.samples.map { it.predictedClass }.distinct().size <= 1
             val predictionText = if (firstPred != null) {
-                "${firstPred.predictedClass.canonicalName} (${if (allSame) "100% consistent" else "VARIED"})"
+                val confSuffix = if (firstPred.calibratedConfidence > 0f) {
+                    val pct = String.format(Locale.US, "%.1f%%", firstPred.calibratedConfidence * 100f)
+                    if (firstPred.isRejected) " • Not sure ($pct)" else " • $pct"
+                } else {
+                    ""
+                }
+                "${firstPred.predictedClass.canonicalName}$confSuffix (${if (allSame) "100% consistent" else "VARIED"})"
             } else {
                 "N/A"
             }
             val explainText = firstPred?.explainabilityMethod?.name ?: "N/A"
             val coldText = String.format(
                 Locale.US,
-                "TFLite %s + Scaler %s + SVM %s ms",
+                "TFLite %s + SVM/Conf %s ms",
                 safeFmt2(session.coldInit.tfliteInterpreterInitMs),
-                safeFmt2(session.coldInit.scalerLoadMs),
                 safeFmt2(session.coldInit.svmLoadMs)
             )
             val rows = session.stageSummaries.map { s ->
@@ -533,6 +597,11 @@ class ResearchBenchmarkViewModel(
             require(report.samples.isNotEmpty()) { "Prediction equivalence report contains zero samples." }
             val rows = report.samples.map { sample ->
                 val sha = sample.sha256.orEmpty()
+                val confText = if (sample.calibratedConfidence.isFinite() && sample.calibratedConfidence > 0f) {
+                    String.format(Locale.US, "%.1f%%", sample.calibratedConfidence * 100f)
+                } else {
+                    "N/A"
+                }
                 EquivalenceDisplayRow(
                     sourceName = sample.sourceName,
                     dimensionsLabel = "${sample.inputWidth}x${sample.inputHeight}",
@@ -541,7 +610,9 @@ class ResearchBenchmarkViewModel(
                     marginFormatted = safeFmt4(sample.marginToRunnerUp.toDouble()),
                     featureCount = sample.featureVector.size,
                     pairwiseCount = sample.pairwiseScores.size,
-                    sha256Short = if (sha.length >= 12) sha.take(12) else sha
+                    sha256Short = if (sha.length >= 12) sha.take(12) else sha,
+                    calibratedConfidenceFormatted = confText,
+                    isRejected = sample.isRejected
                 )
             }
             SafeEquivalenceDisplayModel(

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.guavacare.bgvkmq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 11
-    versionName = "4.1"
+    versionCode = 12
+    versionName = "4.1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

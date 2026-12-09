@@ -5,10 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.exifinterface.media.ExifInterface
+import com.guavacare.ai.ai.classifier.ClassConfidenceScorer
 import com.guavacare.ai.ai.classifier.LinearSVMClassifier
+import com.guavacare.ai.ai.classifier.ModelAppConfig
 import com.guavacare.ai.ai.explainability.HybridExplainabilityEngine
 import com.guavacare.ai.ai.featureextractor.ModelFileStorage
 import com.guavacare.ai.ai.featureextractor.TFLiteFeatureExtractor
@@ -107,16 +110,30 @@ class ResearchBenchmarkRunner(
         )
 
         try {
-            onProgress(BenchmarkProgress("Measuring cold initialization...", 1, totalSteps))
+            onProgress(BenchmarkProgress("Measuring cold initialization (v4.1 model)...", 1, totalSteps))
             val tInitStart = System.nanoTime()
             val tensorMeta = extractor.ensureInitialized()
             val tTfliteDone = System.nanoTime()
 
+            val labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH)
+            val appConfig = ModelAppConfig.fromJson(
+                modelValidator.readAssetText(ModelConstants.APP_CONFIG_ASSET_PATH)
+            )
             val svm = LinearSVMClassifier.fromJson(
                 weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
-                labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                labelsJson = labelsJson,
                 enforceProductionContract = true
             )
+            val confidenceScorer = ClassConfidenceScorer.fromJson(
+                classWeightsJson = modelValidator.readAssetText(ModelConstants.CLASS_WEIGHTS_ASSET_PATH),
+                labelsJson = labelsJson,
+                enforceProductionContract = true
+            )
+            val activePreprocessor = if (appConfig.inputSize == ModelConstants.INPUT_IMAGE_SIZE) {
+                preprocessor
+            } else {
+                ImagePreprocessor(inputSize = appConfig.inputSize)
+            }
             val tSvmDone = System.nanoTime()
 
             val coldInit = ColdInitMetrics(
@@ -128,10 +145,12 @@ class ResearchBenchmarkRunner(
             logStep(
                 String.format(
                     Locale.US,
-                    "Cold init complete: total=%.2f ms (TFLite=%.2f, SVM(folded)=%.2f)",
+                    "Cold init complete (v4.1): total=%.2f ms (TFLite=%.2f, SVM+ConfConfig=%.2f, T=%.4f, reject<%.4f)",
                     coldInit.totalColdInitMs,
                     coldInit.tfliteInterpreterInitMs,
-                    coldInit.svmLoadMs
+                    coldInit.svmLoadMs,
+                    appConfig.temperature,
+                    appConfig.rejectThreshold
                 )
             )
 
@@ -142,8 +161,11 @@ class ResearchBenchmarkRunner(
                 executeSingleIteration(
                     runIndex = -w,
                     fixedBitmap = fixedBitmap,
+                    activePreprocessor = activePreprocessor,
                     extractor = extractor,
-                    svm = svm
+                    svm = svm,
+                    confidenceScorer = confidenceScorer,
+                    appConfig = appConfig
                 )
             }
             logStep("Completed $warmupRuns warm-up runs (discarded)")
@@ -156,8 +178,11 @@ class ResearchBenchmarkRunner(
                 samples += executeSingleIteration(
                     runIndex = i,
                     fixedBitmap = fixedBitmap,
+                    activePreprocessor = activePreprocessor,
                     extractor = extractor,
-                    svm = svm
+                    svm = svm,
+                    confidenceScorer = confidenceScorer,
+                    appConfig = appConfig
                 )
             }
             logStep("Completed ${samples.size}/$measuredRuns measured runs")
@@ -291,7 +316,7 @@ class ResearchBenchmarkRunner(
             modelFileStorage = modelFileStorage
         )
         try {
-            onProgress(BenchmarkProgress("Initializing LiteRT + OvO Linear SVM...", 0, totalSteps))
+            onProgress(BenchmarkProgress("Initializing v4.1 LiteRT + OvO SVM + Confidence Scorer...", 0, totalSteps))
             val tensorMeta = try {
                 extractor.ensureInitialized()
             } catch (t: Throwable) {
@@ -299,17 +324,41 @@ class ResearchBenchmarkRunner(
             }
             logStage(
                 "model_init",
-                "LiteRT ready: pooledIdx=${tensorMeta.pooledOutputIndex} ${tensorMeta.outputFeatureShape.contentToString()}, " +
+                "LiteRT v4.1 ready: pooledIdx=${tensorMeta.pooledOutputIndex} ${tensorMeta.outputFeatureShape.contentToString()}, " +
                     "spatialIdx=${tensorMeta.spatialOutputIndex} ${tensorMeta.spatialMapShape?.contentToString() ?: "NONE"}"
             )
+            val labelsJson = try {
+                modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH)
+            } catch (t: Throwable) {
+                failStage("model_init", "labels.json", t)
+            }
+            val appConfig = try {
+                ModelAppConfig.fromJson(modelValidator.readAssetText(ModelConstants.APP_CONFIG_ASSET_PATH))
+            } catch (t: Throwable) {
+                failStage("model_init", "app_config.json", t)
+            }
             val svm = try {
                 LinearSVMClassifier.fromJson(
                     weightsJson = modelValidator.readAssetText(ModelConstants.SVM_OVO_WEIGHTS_ASSET_PATH),
-                    labelsJson = modelValidator.readAssetText(ModelConstants.LABELS_ASSET_PATH),
+                    labelsJson = labelsJson,
                     enforceProductionContract = true
                 )
             } catch (t: Throwable) {
                 failStage("model_init", "Linear SVM JSON", t)
+            }
+            val confidenceScorer = try {
+                ClassConfidenceScorer.fromJson(
+                    classWeightsJson = modelValidator.readAssetText(ModelConstants.CLASS_WEIGHTS_ASSET_PATH),
+                    labelsJson = labelsJson,
+                    enforceProductionContract = true
+                )
+            } catch (t: Throwable) {
+                failStage("model_init", "class_weights.json", t)
+            }
+            val activePreprocessor = if (appConfig.inputSize == ModelConstants.INPUT_IMAGE_SIZE) {
+                preprocessor
+            } else {
+                ImagePreprocessor(inputSize = appConfig.inputSize)
             }
 
             val results = mutableListOf<EquivalenceSampleResult>()
@@ -331,8 +380,11 @@ class ResearchBenchmarkRunner(
                     )
                     results += evaluateEquivalenceSample(
                         loaded = loaded,
+                        activePreprocessor = activePreprocessor,
                         extractor = extractor,
                         svm = svm,
+                        confidenceScorer = confidenceScorer,
+                        appConfig = appConfig,
                         diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
                         logStage = ::logStage,
                         failStage = ::failStage
@@ -343,20 +395,24 @@ class ResearchBenchmarkRunner(
             for ((index, uri) in customImageUris.withIndex()) {
                 ensureActive()
                 step++
-                onProgress(BenchmarkProgress("Evaluating gallery image ${index + 1}/${customImageUris.size} ($step/$totalItems)", step, totalSteps))
+                val resolvedName = resolveDisplayName(uri)
+                onProgress(BenchmarkProgress("Evaluating $resolvedName ($step/$totalItems)", step, totalSteps))
                 val loaded = try {
                     loadImageFromUri(uri)
                 } catch (t: Throwable) {
-                    failStage("image_loading", "gallery URI #${index + 1} ($uri)", t)
+                    failStage("image_loading", "selected image #${index + 1} ($resolvedName)", t)
                 }
                 logStage(
                     "image_loading",
-                    "Loaded gallery '${loaded.displayName}' (${loaded.bitmap.width}x${loaded.bitmap.height}, sha256=${loaded.sha256?.take(12)})"
+                    "Loaded custom '${loaded.displayName}' (${loaded.bitmap.width}x${loaded.bitmap.height}, sha256=${loaded.sha256?.take(12)})"
                 )
                 results += evaluateEquivalenceSample(
                     loaded = loaded,
+                    activePreprocessor = activePreprocessor,
                     extractor = extractor,
                     svm = svm,
+                    confidenceScorer = confidenceScorer,
+                    appConfig = appConfig,
                     diagnosticIncludeSpatialMap = diagnosticIncludeSpatialMap,
                     logStage = ::logStage,
                     failStage = ::failStage
@@ -414,14 +470,17 @@ class ResearchBenchmarkRunner(
     private fun executeSingleIteration(
         runIndex: Int,
         fixedBitmap: Bitmap,
+        activePreprocessor: ImagePreprocessor,
         extractor: TFLiteFeatureExtractor,
-        svm: LinearSVMClassifier
+        svm: LinearSVMClassifier,
+        confidenceScorer: ClassConfidenceScorer,
+        appConfig: ModelAppConfig
     ): BenchmarkRunSample {
         val t0 = System.nanoTime()
         qualityValidator.validate(fixedBitmap)
         val t1 = System.nanoTime()
 
-        val inputBuffer = preprocessor.preprocessToByteBuffer(fixedBitmap)
+        val inputBuffer = activePreprocessor.preprocessToByteBuffer(fixedBitmap)
         val t2 = System.nanoTime()
 
         val extraction = extractor.extractFeatures(inputBuffer, includeSpatialMap = true)
@@ -431,6 +490,11 @@ class ResearchBenchmarkRunner(
         val t4 = t3
 
         val svmPrediction = svm.predict(extraction.featureVector)
+        val confResult = confidenceScorer.score(
+            features = extraction.featureVector,
+            temperature = appConfig.temperature,
+            rejectThreshold = appConfig.rejectThreshold
+        )
         val t5 = System.nanoTime()
 
         val spatialMap = extraction.spatialFeatureMap
@@ -471,14 +535,19 @@ class ResearchBenchmarkRunner(
             predictedClass = svmPrediction.predictedClass,
             decisionScore = svmPrediction.decisionScore,
             marginToRunnerUp = svmPrediction.marginToRunnerUp,
-            explainabilityMethod = explainability.method
+            explainabilityMethod = explainability.method,
+            calibratedConfidence = confResult.confidence,
+            isRejected = confResult.isRejected
         )
     }
 
     private fun evaluateEquivalenceSample(
         loaded: LoadedBenchmarkImage,
+        activePreprocessor: ImagePreprocessor,
         extractor: TFLiteFeatureExtractor,
         svm: LinearSVMClassifier,
+        confidenceScorer: ClassConfidenceScorer,
+        appConfig: ModelAppConfig,
         diagnosticIncludeSpatialMap: Boolean,
         logStage: (String, String) -> Unit,
         failStage: (String, String, Throwable) -> Nothing
@@ -500,7 +569,7 @@ class ResearchBenchmarkRunner(
             }
 
             val inputBuffer = try {
-                preprocessor.preprocessToByteBuffer(bitmap)
+                activePreprocessor.preprocessToByteBuffer(bitmap)
             } catch (t: Throwable) {
                 failStage("preprocessing", label, t)
             }
@@ -531,6 +600,15 @@ class ResearchBenchmarkRunner(
             } catch (t: Throwable) {
                 failStage("svm_prediction", label, t)
             }
+            val confResult = try {
+                confidenceScorer.score(
+                    features = extraction.featureVector,
+                    temperature = appConfig.temperature,
+                    rejectThreshold = appConfig.rejectThreshold
+                )
+            } catch (t: Throwable) {
+                failStage("confidence_calibration", label, t)
+            }
             if (pairwise.size != ResearchBenchmarkExporter.EXPECTED_PAIRWISE_COUNT || !pairwise.all { it.rawScore.isFinite() }) {
                 failStage(
                     "svm_prediction",
@@ -550,11 +628,18 @@ class ResearchBenchmarkRunner(
 
             logStage(
                 "svm_prediction",
-                "'$label' -> ${prediction.predictedClass.canonicalName} " +
-                    "(votes=${prediction.winningVotes}/${prediction.maxVotes}, " +
-                    "tier=${prediction.confidenceTier}, " +
-                    "feats=${extraction.featureVector.size}, pairs=${pairwise.size}, " +
-                    "spatialMode=$diagnosticIncludeSpatialMap)"
+                String.format(
+                    Locale.US,
+                    "'%s' -> %s (conf=%.4f, rejected=%s, votes=%d/%d, feats=%d, pairs=%d)",
+                    label,
+                    prediction.predictedClass.canonicalName,
+                    confResult.confidenceDouble,
+                    confResult.isRejected,
+                    prediction.winningVotes,
+                    prediction.maxVotes,
+                    extraction.featureVector.size,
+                    pairwise.size
+                )
             )
 
             return EquivalenceSampleResult(
@@ -570,7 +655,7 @@ class ResearchBenchmarkRunner(
                 decisionScore = prediction.decisionScore,
                 marginToRunnerUp = prediction.marginToRunnerUp,
                 multiclassStrategy = prediction.strategy,
-                isLowMarginUncertain = prediction.isLowMarginUncertain,
+                isLowMarginUncertain = prediction.isLowMarginUncertain || confResult.isRejected,
                 qualityValid = quality.isValid,
                 qualityNonLeaf = quality.isNonLeaf,
                 qualityBlurVariance = quality.blurVariance,
@@ -580,7 +665,12 @@ class ResearchBenchmarkRunner(
                 standardizedFeatures = extraction.featureVector,
                 pairwiseScores = pairwise,
                 aggregatedClassScores = prediction.allScores,
-                inferenceOnlyMs = nanosToMs(tEnd - tStart)
+                inferenceOnlyMs = nanosToMs(tEnd - tStart),
+                calibratedConfidence = confResult.confidence,
+                isRejected = confResult.isRejected,
+                rejectThreshold = appConfig.rejectThreshold.toFloat(),
+                temperature = appConfig.temperature.toFloat(),
+                classProbabilities = confResult.probabilitiesByClass
             )
         } finally {
             if (!bitmap.isRecycled) {
@@ -618,12 +708,12 @@ class ResearchBenchmarkRunner(
             if (!decoded.isRecycled) decoded.recycle()
             throw t
         }
-        val fileName = resolveDisplayName(uri) ?: uri.lastPathSegment ?: "custom_image"
+        val fileName = resolveDisplayName(uri)
         val inferredClass = inferClassFromFilename(fileName)
         return LoadedBenchmarkImage(
             id = fileName.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9_\\-]"), "_"),
             displayName = fileName,
-            sourceType = "user_gallery_uri",
+            sourceType = "user_selected_uri",
             expectedClass = inferredClass,
             bitmap = oriented,
             sha256 = sha256
@@ -661,13 +751,36 @@ class ResearchBenchmarkRunner(
         return rotated
     }
 
-    private fun resolveDisplayName(uri: Uri): String? {
-        return runCatching {
+    fun resolveDisplayName(uri: Uri): String {
+        val queried = runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (cursor.moveToFirst() && nameIdx >= 0) {
+                        cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
                 }
         }.getOrNull()
+        if (!queried.isNullOrBlank()) {
+            return extractCleanFileName(queried)
+        }
+
+        val docId = runCatching {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentsContract.getDocumentId(uri)
+            } else {
+                null
+            }
+        }.getOrNull()
+        if (!docId.isNullOrBlank()) {
+            val cleaned = extractCleanFileName(docId)
+            if (cleaned.isNotBlank()) return cleaned
+        }
+
+        val fallback = uri.lastPathSegment?.let { extractCleanFileName(Uri.decode(it)) }
+        return fallback?.takeIf { it.isNotBlank() } ?: "custom_image"
     }
 
     private fun inferClassFromFilename(name: String): GuavaLeafClass? {
@@ -696,36 +809,70 @@ class ResearchBenchmarkRunner(
         const val DEFAULT_WARMUP_RUNS = 10
         const val DEFAULT_MEASURED_RUNS = 100
 
+        /**
+         * Extracts the clean basename from a SAF document ID, content path, or display name
+         * (e.g. `primary:Download/t0_Anthracnose.png` -> `t0_Anthracnose.png`).
+         */
+        fun extractCleanFileName(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            return trimmed
+                .substringAfterLast('/')
+                .substringAfterLast(':')
+                .trim()
+        }
+
+        /**
+         * All 8 bundled v4.1 parity & self-test images (`assets/selftest/test_images/`).
+         */
         val BUNDLED_PARITY_IMAGES: List<BenchmarkInputChoice> = listOf(
             BenchmarkInputChoice(
-                id = "anthracnose_anthracnose_0003",
-                displayName = "anthracnose_anthracnose_0003.jpg",
-                assetPath = "parity/images/anthracnose_anthracnose_0003.jpg",
+                id = "t0_Anthracnose",
+                displayName = "t0_Anthracnose.png",
+                assetPath = "selftest/test_images/t0_Anthracnose.png",
                 expectedClass = GuavaLeafClass.ANTHRACNOSE
             ),
             BenchmarkInputChoice(
-                id = "healthy_healthy_0003",
-                displayName = "healthy_healthy_0003.jpg",
-                assetPath = "parity/images/healthy_healthy_0003.jpg",
+                id = "t1_Anthracnose",
+                displayName = "t1_Anthracnose.png",
+                assetPath = "selftest/test_images/t1_Anthracnose.png",
+                expectedClass = GuavaLeafClass.ANTHRACNOSE
+            ),
+            BenchmarkInputChoice(
+                id = "t2_Healthy",
+                displayName = "t2_Healthy.png",
+                assetPath = "selftest/test_images/t2_Healthy.png",
                 expectedClass = GuavaLeafClass.HEALTHY
             ),
             BenchmarkInputChoice(
-                id = "nutrient_stress_nutrient_stress_0003",
-                displayName = "nutrient_stress_nutrient_stress_0003.jpg",
-                assetPath = "parity/images/nutrient_stress_nutrient_stress_0003.jpg",
+                id = "t3_Healthy",
+                displayName = "t3_Healthy.png",
+                assetPath = "selftest/test_images/t3_Healthy.png",
+                expectedClass = GuavaLeafClass.HEALTHY
+            ),
+            BenchmarkInputChoice(
+                id = "t4_Nutrient_Stress",
+                displayName = "t4_Nutrient_Stress.png",
+                assetPath = "selftest/test_images/t4_Nutrient_Stress.png",
                 expectedClass = GuavaLeafClass.NUTRIENT_STRESS
             ),
             BenchmarkInputChoice(
-                id = "pest_damage_pest_damage_0003",
-                displayName = "pest_damage_pest_damage_0003.jpg",
-                assetPath = "parity/images/pest_damage_pest_damage_0003.jpg",
+                id = "t5_Nutrient_Stress",
+                displayName = "t5_Nutrient_Stress.png",
+                assetPath = "selftest/test_images/t5_Nutrient_Stress.png",
+                expectedClass = GuavaLeafClass.NUTRIENT_STRESS
+            ),
+            BenchmarkInputChoice(
+                id = "t6_Pest_Damage",
+                displayName = "t6_Pest_Damage.png",
+                assetPath = "selftest/test_images/t6_Pest_Damage.png",
                 expectedClass = GuavaLeafClass.PEST_DAMAGE
             ),
             BenchmarkInputChoice(
-                id = "sooty_mold_sooty_mold_0003",
-                displayName = "sooty_mold_sooty_mold_0003.jpg",
-                assetPath = "parity/images/sooty_mold_sooty_mold_0003.jpg",
-                expectedClass = GuavaLeafClass.SOOTY_MOLD
+                id = "t7_Pest_Damage",
+                displayName = "t7_Pest_Damage.png",
+                assetPath = "selftest/test_images/t7_Pest_Damage.png",
+                expectedClass = GuavaLeafClass.PEST_DAMAGE
             )
         )
     }

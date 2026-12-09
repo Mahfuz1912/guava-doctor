@@ -1,7 +1,6 @@
 package com.guavacare.ai.presentation.screens.research
 
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -27,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.AirplanemodeActive
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
@@ -94,8 +94,9 @@ fun ResearchBenchmarkScreen(
     val uiState by resolvedViewModel.uiState.collectAsStateWithLifecycle()
     var showDiagnostics by remember { mutableStateOf(false) }
 
+    // Zero-permission SAF document pickers preserve exact original filenames (unlike Photo Picker media IDs)
     val singleImagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             resolvedViewModel.selectCustomBenchmarkUri(uri)
@@ -103,7 +104,7 @@ fun ResearchBenchmarkScreen(
     }
 
     val multiEquivalencePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             resolvedViewModel.startPredictionEquivalence(
@@ -337,14 +338,16 @@ fun ResearchBenchmarkScreen(
 
             // Section 1: Latency Benchmark Protocol
             item(key = "latency_controls") {
-                BenchmarkCard(title = "1. Latency Benchmark (10 Warm-up + 100 Measured)") {
+                val activeInputName = uiState.customBenchmarkDisplayName ?: uiState.selectedChoice.displayName
+                BenchmarkCard(title = "1. Latency Benchmark (v4.1 Model • 10 Warm-up + 100 Measured)") {
                     Text(
-                        text = "Uses bundled FP16 MobileNetV2 + folded-scaler OvO Linear SVM on LiteRT CPU (4 threads, batch size 1) with System.nanoTime() monotonic timing on a fixed input image.",
+                        text = "Uses bundled v4.1 guava_convmap_fp16.tflite ([1,7,7,1280] -> 7x7 GAP) + OvO Linear SVM + calibrated confidence (class_weights.json + app_config.json) on LiteRT CPU (4 threads, batch size 1) with System.nanoTime() monotonic timing.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    MonoMetricRow("Active Input", activeInputName)
                     Text(
-                        text = "Fixed Input Image:",
+                        text = "Bundled v4.1 Input Images (8):",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -363,7 +366,7 @@ fun ResearchBenchmarkScreen(
                                 enabled = !isRunning,
                                 label = {
                                     Text(
-                                        text = choice.expectedClass?.displayNameEn ?: choice.id,
+                                        text = choice.id,
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 },
@@ -377,9 +380,7 @@ fun ResearchBenchmarkScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                singleImagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                singleImagePicker.launch(arrayOf("image/*"))
                             },
                             enabled = !isRunning,
                             modifier = Modifier
@@ -389,7 +390,15 @@ fun ResearchBenchmarkScreen(
                         ) {
                             Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (uiState.customBenchmarkUri != null) "Custom Selected" else "Pick Image")
+                            Text(
+                                text = if (uiState.customBenchmarkDisplayName != null) {
+                                    uiState.customBenchmarkDisplayName!!
+                                } else {
+                                    "Pick Image"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Button(
                             onClick = { resolvedViewModel.startLatencyBenchmark() },
@@ -415,9 +424,9 @@ fun ResearchBenchmarkScreen(
 
             // Section 2: Prediction Equivalence
             item(key = "equivalence_controls") {
-                BenchmarkCard(title = "2. Colab vs. Android Prediction Equivalence") {
+                BenchmarkCard(title = "2. Colab vs. Android Prediction Equivalence (v4.1)") {
                     Text(
-                        text = "Exports 1,280-D MobileNetV2 features, all 10 pairwise OvO Linear SVM scores, vote-based scores, and predicted classes to android_prediction_equivalence.json.",
+                        text = "Runs v4.1 guava_convmap_fp16.tflite -> 7x7 GAP (1,280-D) -> OvO Linear SVM (10 pairwise scores) -> calibrated confidence (class_weights.json + app_config.json) and exports exact image filenames to android_prediction_equivalence.json.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -436,13 +445,11 @@ fun ResearchBenchmarkScreen(
                     ) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Run on 5 Bundled Parity Images")
+                        Text("Run on ${uiState.parityChoices.size} Bundled Parity Images")
                     }
                     FilledTonalButton(
                         onClick = {
-                            multiEquivalencePicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            multiEquivalencePicker.launch(arrayOf("image/*"))
                         },
                         enabled = !isRunning,
                         modifier = Modifier
@@ -452,7 +459,7 @@ fun ResearchBenchmarkScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pick Colab Test Images from Gallery")
+                        Text("Pick Colab Test Images (Exact Filenames)")
                     }
                     FilterChip(
                         selected = uiState.diagnosticIncludeSpatialMap,
@@ -463,9 +470,9 @@ fun ResearchBenchmarkScreen(
                         label = {
                             Text(
                                 text = if (uiState.diagnosticIncludeSpatialMap) {
-                                    "Diagnostic ON: includeSpatialMap=true (discard spatial map)"
+                                    "Diagnostic ON: Retain 7x7 conv map alongside GAP"
                                 } else {
-                                    "Diagnostic Mode: includeSpatialMap=true (OFF — using indexed pooled output)"
+                                    "v4.1 Default: 7x7 conv-map -> Global Average Pool (1,280-D)"
                                 },
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -489,6 +496,7 @@ fun ResearchBenchmarkScreen(
                 ExportsShareCard(
                     exportDir = resolvedViewModel.exporter.exportDir,
                     existingFiles = uiState.existingExports,
+                    enabled = !isRunning,
                     onShareSingle = { file, mime ->
                         runCatching {
                             context.startActivity(resolvedViewModel.exporter.createShareSingleFileIntent(file, mime))
@@ -503,7 +511,8 @@ fun ResearchBenchmarkScreen(
                                     resolvedViewModel.reportShareError("Unable to share exported files: ${it.message}")
                                 }
                         }
-                    }
+                    },
+                    onClearSaved = { resolvedViewModel.clearSavedResults() }
                 )
             }
 
@@ -576,7 +585,7 @@ private fun DeviceTelemetryCard(deviceInfo: DeviceRuntimeInfo) {
         MonoMetricRow("Runtime", "${deviceInfo.inferenceRuntime} • CPU (${deviceInfo.threadCount} threads)")
         MonoMetricRow(
             "Model",
-            String.format(Locale.US, "FP16 MobileNetV2 (%.2f MB) + Linear SVM", deviceInfo.modelSizeMb)
+            String.format(Locale.US, "v4.1 FP16 MobileNetV2 ConvMap (%.2f MB) + OvO SVM", deviceInfo.modelSizeMb)
         )
     }
 }
@@ -691,9 +700,15 @@ internal fun EquivalenceResultsCard(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                val confSegment = if (sample.calibratedConfidenceFormatted != "N/A") {
+                    val rejTag = if (sample.isRejected) " [Not sure]" else ""
+                    " | Conf: ${sample.calibratedConfidenceFormatted}$rejTag"
+                } else {
+                    ""
+                }
                 val shaSegment = if (sample.sha256Short.isNotBlank()) " | SHA-256: ${sample.sha256Short}…" else ""
                 Text(
-                    text = "Pred: ${sample.predictedClassName} | Score: ${sample.decisionScoreFormatted} | Margin: ${sample.marginFormatted} | ${sample.featureCount}-D feats + ${sample.pairwiseCount} pairwise OvO scores$shaSegment",
+                    text = "Pred: ${sample.predictedClassName}$confSegment | Score: ${sample.decisionScoreFormatted} | Margin: ${sample.marginFormatted} | ${sample.featureCount}-D feats + ${sample.pairwiseCount} pairwise OvO scores$shaSegment",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -762,8 +777,10 @@ internal fun ModelSelfTestResultsCard(
 private fun ExportsShareCard(
     exportDir: File,
     existingFiles: List<File>,
+    enabled: Boolean,
     onShareSingle: (File, String) -> Unit,
-    onShareAll: () -> Unit
+    onShareAll: () -> Unit,
+    onClearSaved: () -> Unit
 ) {
     val expectedFiles = listOf(
         Triple(ResearchBenchmarkExporter.FILE_BENCHMARK_RAW_CSV, "text/csv", "100-run raw per-stage timings"),
@@ -830,7 +847,7 @@ private fun ExportsShareCard(
         }
         Button(
             onClick = onShareAll,
-            enabled = existingFiles.isNotEmpty(),
+            enabled = enabled && existingFiles.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
@@ -839,6 +856,18 @@ private fun ExportsShareCard(
             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Share All Generated Files (${existingFiles.size}/4)")
+        }
+        OutlinedButton(
+            onClick = onClearSaved,
+            enabled = enabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("clear_saved_results_button")
+        ) {
+            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Clear Saved Results & Cached Exports")
         }
         Text(
             text = "Saved in app cache: ${exportDir.absolutePath}",

@@ -356,4 +356,35 @@ class HybridAiPipelineTest {
         assertTrue(appConfigText.contains("\"temperature\""))
         assertTrue(appConfigText.contains("\"reject_threshold\""))
     }
+
+    @Test
+    fun bundledParityListUsesAllEightV41ImagesAndExactFilenameExtraction() {
+        val choices = com.guavacare.ai.research.ResearchBenchmarkRunner.BUNDLED_PARITY_IMAGES
+        assertEquals(8, choices.size)
+        val expectedNames = listOf(
+            "t0_Anthracnose.png",
+            "t1_Anthracnose.png",
+            "t2_Healthy.png",
+            "t3_Healthy.png",
+            "t4_Nutrient_Stress.png",
+            "t5_Nutrient_Stress.png",
+            "t6_Pest_Damage.png",
+            "t7_Pest_Damage.png"
+        )
+        assertEquals(expectedNames, choices.map { it.displayName })
+        assertTrue(choices.all { it.assetPath?.startsWith("selftest/test_images/") == true })
+
+        assertEquals(
+            "t0_Anthracnose.png",
+            com.guavacare.ai.research.ResearchBenchmarkRunner.extractCleanFileName("primary:Download/t0_Anthracnose.png")
+        )
+        assertEquals(
+            "my_field_leaf_07.jpg",
+            com.guavacare.ai.research.ResearchBenchmarkRunner.extractCleanFileName("my_field_leaf_07.jpg")
+        )
+        assertEquals(
+            "leaf_test.png",
+            com.guavacare.ai.research.ResearchBenchmarkRunner.extractCleanFileName("/storage/emulated/0/DCIM/leaf_test.png")
+        )
+    }
 }

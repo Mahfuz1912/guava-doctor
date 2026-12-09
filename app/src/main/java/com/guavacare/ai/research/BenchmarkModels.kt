@@ -36,7 +36,9 @@ data class BenchmarkRunSample(
     val predictedClass: GuavaLeafClass,
     val decisionScore: Float,
     val marginToRunnerUp: Float,
-    val explainabilityMethod: ExplanationMethodType
+    val explainabilityMethod: ExplanationMethodType,
+    val calibratedConfidence: Float = 0f,
+    val isRejected: Boolean = false
 )
 
 data class ColdInitMetrics(
@@ -152,7 +154,12 @@ data class EquivalenceSampleResult(
     val standardizedFeatures: FloatArray,
     val pairwiseScores: List<PairwiseSvmScore>,
     val aggregatedClassScores: Map<GuavaLeafClass, Float>,
-    val inferenceOnlyMs: Double
+    val inferenceOnlyMs: Double,
+    val calibratedConfidence: Float = 0f,
+    val isRejected: Boolean = false,
+    val rejectThreshold: Float = 0f,
+    val temperature: Float = 1f,
+    val classProbabilities: Map<GuavaLeafClass, Float> = emptyMap()
 )
 
 data class PredictionEquivalenceReport(
@@ -177,7 +184,9 @@ data class EquivalenceDisplayRow(
     val marginFormatted: String,
     val featureCount: Int,
     val pairwiseCount: Int,
-    val sha256Short: String = ""
+    val sha256Short: String = "",
+    val calibratedConfidenceFormatted: String = "N/A",
+    val isRejected: Boolean = false
 )
 
 data class SafeEquivalenceDisplayModel(

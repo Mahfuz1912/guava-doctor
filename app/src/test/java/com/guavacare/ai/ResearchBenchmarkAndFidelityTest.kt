@@ -884,17 +884,17 @@ class ResearchBenchmarkAndFidelityTest {
             capturedAtIsoUtc = "2026-01-02T12:34:56Z",
             availableRamBytes = 987_654_321L
         )
-        val fiveBundledSamples = ResearchBenchmarkRunner.BUNDLED_PARITY_IMAGES.map { choice ->
+        val bundledSamples = ResearchBenchmarkRunner.BUNDLED_PARITY_IMAGES.map { choice ->
             buildSyntheticEquivalenceSample(choice.displayName)
         }
         val (eqFile, _) = exporter.exportPredictionEquivalence(
             generatedAtIsoUtc = "2026-01-02T12:34:56Z",
             deviceInfo = test2DeviceInfo,
-            samples = fiveBundledSamples,
+            samples = bundledSamples,
             diagnosticIncludeSpatialMap = false
         )
 
-        assertTrue(exporter.verifyEquivalenceJson(eqFile, expectedSampleCount = 5))
+        assertTrue(exporter.verifyEquivalenceJson(eqFile, expectedSampleCount = 8))
         assertEquals("Test 1 raw CSV must remain untouched", originalCsv, artifacts.rawCsvFile.readText())
         assertEquals("Test 1 summary MD must remain untouched", originalMd, artifacts.summaryMarkdownFile.readText())
         assertEquals("Test 1 device info JSON must remain untouched", originalDeviceJson, artifacts.deviceInfoJsonFile.readText())
@@ -971,20 +971,20 @@ class ResearchBenchmarkAndFidelityTest {
             equivalenceExecutor = { _, _, diagnosticSpatial, onProgress, _ ->
                 withContext(Dispatchers.Default) {
                     capturedDiagnosticFlag = diagnosticSpatial
-                    onProgress(BenchmarkProgress("Evaluating 5 bundled images...", 5, 7))
-                    val fiveSamples = ResearchBenchmarkRunner.BUNDLED_PARITY_IMAGES.map {
+                    onProgress(BenchmarkProgress("Evaluating 8 bundled images...", 8, 10))
+                    val eightSamples = ResearchBenchmarkRunner.BUNDLED_PARITY_IMAGES.map {
                         buildSyntheticEquivalenceSample(it.displayName)
                     }
                     val (eqFile, devFile) = exporter.exportPredictionEquivalence(
                         generatedAtIsoUtc = "2026-01-01T00:00:20Z",
                         deviceInfo = deviceInfo,
-                        samples = fiveSamples,
+                        samples = eightSamples,
                         diagnosticIncludeSpatialMap = diagnosticSpatial
                     )
                     PredictionEquivalenceReport(
                         generatedAtIsoUtc = "2026-01-01T00:00:20Z",
                         deviceInfo = deviceInfo,
-                        samples = fiveSamples,
+                        samples = eightSamples,
                         exportedEquivalenceFile = eqFile,
                         exportedDeviceInfoFile = devFile,
                         diagnosticIncludeSpatialMap = diagnosticSpatial
@@ -1013,7 +1013,7 @@ class ResearchBenchmarkAndFidelityTest {
         composeRule.waitForIdle()
 
         assertEquals(true, capturedDiagnosticFlag)
-        assertEquals(5, viewModel.uiState.value.equivalenceDisplayModel?.sampleCount)
+        assertEquals(8, viewModel.uiState.value.equivalenceDisplayModel?.sampleCount)
         assertTrue(viewModel.uiState.value.equivalenceDisplayModel?.diagnosticIncludeSpatialMap == true)
         composeRule.onNodeWithTag("benchmark_lazy_column")
             .performScrollToNode(hasTestTag("equivalence_results_card"))

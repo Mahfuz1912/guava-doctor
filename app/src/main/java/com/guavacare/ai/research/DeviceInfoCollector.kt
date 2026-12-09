@@ -79,7 +79,7 @@ class DeviceInfoCollector(
             modelSizeBytes = modelSourceAndSize.second,
             inputTensorShape = tensorMetadata?.inputShape?.contentToString() ?: "[1, 224, 224, 3]",
             featureOutputShape = tensorMetadata?.outputFeatureShape?.contentToString() ?: "[1, 1280]",
-            spatialMapOutputShape = tensorMetadata?.spatialMapShape?.contentToString() ?: "N/A (Single-output)",
+            spatialMapOutputShape = tensorMetadata?.spatialMapShape?.contentToString() ?: "[1, 7, 7, 1280]",
             classifierStrategy = classifierStrategy,
             airplaneModeEnabled = airplaneMode,
             networkConnected = netSnapshot.connected,
@@ -142,7 +142,7 @@ class DeviceInfoCollector(
                 context.assets.open(ModelConstants.TFLITE_MODEL_ASSET_PATH).use { it.readBytes().size.toLong() }
             }.getOrDefault(0L)
         }
-        return "Bundled APK Asset (FP16 MobileNetV2)" to assetBytes
+        return "Bundled APK Asset (v4.1 FP16 MobileNetV2 ConvMap)" to assetBytes
     }
 
     companion object {
