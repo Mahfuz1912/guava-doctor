@@ -439,7 +439,7 @@ class GuavaCareComprehensiveQaTest {
                     preferences = UserPreferences(),
                     modelHealth = ModelHealthStatus(
                         isProductionReady = true,
-                        modelVersion = "2.0.0",
+                        modelVersion = "4.0.0",
                         multiclassStrategy = "OVO",
                         tflitePresent = true,
                         hasImportedTflite = false,
@@ -514,7 +514,7 @@ class GuavaCareComprehensiveQaTest {
                                 generationTimeMs = 4L
                             ),
                             metrics = InferenceMetrics(4, 3, 12, 1, 4, 20, null),
-                            modelVersion = "2.0.0",
+                            modelVersion = "4.0.0",
                             isMockResult = false
                         ),
                         originalBitmap = leafBitmap

@@ -158,7 +158,7 @@ internal object BanglaStrings : AppStrings {
     override val updateAvailableTitle = "নতুন সংস্করণ এসেছে"
     override val forceUpdateSubtitle = "নতুন আধুনিক ডিজাইন, স্মার্ট হেলথ টুলস এবং উন্নত পারফরম্যান্স পেতে এখনই আপডেট করুন।"
     override val whatsNewTitle = "নতুন যা যুক্ত হয়েছে"
-    override val defaultReleaseNotes = "v2.0.0: নতুন হালকা হাইব্রিড মডেল (MobileNetV2 + লিনিয়ার SVM), লিকেজ-মুক্ত ডেটাসেটে পুনঃপ্রশিক্ষিত, আরও দ্রুত ও ছোট, এবং কনফিডেন্স ইন্ডিকেটর যুক্ত।"
+    override val defaultReleaseNotes = "v4.0.0: নতুন হালকা হাইব্রিড মডেল (MobileNetV2 + লিনিয়ার SVM), লিকেজ-মুক্ত ডেটাসেটে পুনঃপ্রশিক্ষিত, আরও দ্রুত ও ছোট, এবং কনফিডেন্স ইন্ডিকেটর যুক্ত।"
     override val currentVersionLabel = "বর্তমান"
     override val newVersionLabel = "নতুন সংস্করণ"
     override val updateNow = "এখনই আপডেট করুন"
@@ -336,5 +336,5 @@ internal object BanglaStrings : AppStrings {
     override val modelInfoEvaluation = "সম্পূর্ণ অফলাইনে ফোনেই চলে • লিকেজ-নিয়ন্ত্রিত টেস্ট সেটে মূল্যায়িত (94.6% নির্ভুলতা, ৫টি শ্রেণি)।"
     override val modelInfoDisclaimer = "এই টুলটি বিশেষজ্ঞের রোগ নির্ণয়ের সহায়ক, বিকল্প নয়।"
     override val changelogTitle = "পরিবর্তন তালিকা"
-    override val changelogV200 = "v2.0.0: নতুন হালকা হাইব্রিড মডেল (MobileNetV2 + লিনিয়ার SVM), লিকেজ-মুক্ত ডেটাসেটে পুনঃপ্রশিক্ষিত, আরও দ্রুত ও ছোট, এবং কনফিডেন্স ইন্ডিকেটর যুক্ত।"
+    override val changelogV200 = "v4.0.0: নতুন হালকা হাইব্রিড মডেল (MobileNetV2 + লিনিয়ার SVM), লিকেজ-মুক্ত ডেটাসেটে পুনঃপ্রশিক্ষিত, আরও দ্রুত ও ছোট, এবং কনফিডেন্স ইন্ডিকেটর যুক্ত।"
 }

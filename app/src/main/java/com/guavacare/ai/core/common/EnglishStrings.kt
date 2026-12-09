@@ -158,7 +158,7 @@ internal object EnglishStrings : AppStrings {
     override val updateAvailableTitle = "New Version Available"
     override val forceUpdateSubtitle = "Update Guava Doctor to enjoy the latest design, smarter health tools, and stability fixes."
     override val whatsNewTitle = "What's New"
-    override val defaultReleaseNotes = "v2.0.0: new lightweight hybrid model (MobileNetV2 + linear SVM), retrained on a leakage-free dataset, faster and smaller, confidence indicator."
+    override val defaultReleaseNotes = "v4.0.0: new lightweight hybrid model (MobileNetV2 + linear SVM), retrained on a leakage-free dataset, faster and smaller, confidence indicator."
     override val currentVersionLabel = "Current"
     override val newVersionLabel = "New Version"
     override val updateNow = "Update Now"
@@ -336,5 +336,5 @@ internal object EnglishStrings : AppStrings {
     override val modelInfoEvaluation = "Runs offline on-device • Evaluated on a leakage-controlled test set (94.6% accuracy, 5 classes)."
     override val modelInfoDisclaimer = "This tool supports, not replaces, expert diagnosis."
     override val changelogTitle = "Changelog"
-    override val changelogV200 = "v2.0.0: new lightweight hybrid model (MobileNetV2 + linear SVM), retrained on a leakage-free dataset, faster and smaller, confidence indicator."
+    override val changelogV200 = "v4.0.0: new lightweight hybrid model (MobileNetV2 + linear SVM), retrained on a leakage-free dataset, faster and smaller, confidence indicator."
 }

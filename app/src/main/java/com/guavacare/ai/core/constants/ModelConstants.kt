@@ -33,8 +33,8 @@ object ModelConstants {
     // Legacy numeric margin constant preserved for benchmark schema compatibility
     const val LOW_MARGIN_WARNING_THRESHOLD = 0.35f
 
-    // Model & evaluation metadata (v2.0.0 leakage-controlled hybrid model)
-    const val MODEL_VERSION_LABEL = "v2.0.0"
+    // Model & evaluation metadata (v4.0.0 leakage-controlled hybrid model)
+    const val MODEL_VERSION_LABEL = "v4.0.0"
     const val RESEARCH_TITLE =
         "An Explainable Lightweight Hybrid Framework for Real-Time Guava Leaf Health Assessment: Insights from Bangladesh"
     const val REFERENCE_TEST_ACCURACY = "94.6%"
